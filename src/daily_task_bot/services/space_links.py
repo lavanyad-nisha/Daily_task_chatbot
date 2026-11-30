@@ -59,11 +59,11 @@ def link_space(session: Session, *, space_id: str, query: str, linked_by: str,
         return (f"A client named {client.name} already exists for a different project. "
                 f"Ask an admin to check the project names.")
 
-    current = linked_client(session, space_id)
-    if current is not None and current.id == client.id:
+    current = _space_link(session, space_id)
+    if current is not None and current.client_name == client.name:
         return f"This space is already linked to {client.name}."
     if current is not None:
-        return f"This space is linked to {current.name}. Type UNLINK first, then LINK {client.name}."
+        return f"This space is linked to {current.client_name}. Type UNLINK first, then LINK {client.name}."
     session.add(SpaceLink(space_id=space_id, client_name=client.name,
                           openproject_project_id=client.openproject_project_id, linked_by=linked_by))
     session.flush()
@@ -83,12 +83,12 @@ def unlink_space(session: Session, *, space_id: str) -> str:
 
 
 def describe_link(session: Session, *, space_id: str) -> str:
-    client = linked_client(session, space_id)
-    if client is None:
+    link = _space_link(session, space_id)
+    if link is None:
         return NOT_LINKED
     routes = session.scalars(select(ProjectSpaceRoute).where(ProjectSpaceRoute.space_id == space_id)
                              .order_by(ProjectSpaceRoute.project_name)).all()
-    text = f"This space is linked to {client.name}."
+    text = f"This space is linked to {link.client_name}."
     if routes:
         text += " Routed sub-projects: " + "; ".join(r.project_name for r in routes) + "."
     return text

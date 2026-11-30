@@ -49,6 +49,7 @@ from daily_task_bot.services.dsr_updates import TaskChange, apply_form_rows, app
 from daily_task_bot.services.openproject_time_sync import push_status_now
 from daily_task_bot.services.project_catalog import CATALOG, descendants, find_by_id, find_by_name
 from daily_task_bot.services.routing_sync import load_routes, roles_by_project
+from daily_task_bot.services.routing_targets import load_projects, resolve_project_spaces
 from daily_task_bot.services.space_links import (
     describe_link,
     link_space,
@@ -272,10 +273,13 @@ async def preview_text_for(session: Session, op_client: Any, employee: Employee,
         else:
             lines.append(PreviewLine(entry.work_package_id, detail.project_id,
                                      entry.hours_spent, entry.work_done))
+    projects = await load_projects(op_client)
+    project_spaces, labels = resolve_project_spaces(session, projects, {line.project_id for line in lines})
     return build_preview_text(
         dsr_date=today, lines=lines,
         roles_by_project=roles_by_project(session, employee.id),
         routes=load_routes(session),
+        project_spaces=project_spaces, labels=labels,
     )
 
 
