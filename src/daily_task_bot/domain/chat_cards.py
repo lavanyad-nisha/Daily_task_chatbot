@@ -87,6 +87,7 @@ def _text(value: str) -> dict[str, Any]:
 def build_dsr_card(
     *, employee_name: str, dsr_date: date, tasks: list[CardTask], status_choices: list[StatusChoice],
     window_days: int = 7, missing_dates: list[CardTask] | None = None,
+    prefill: dict[int, dict[str, str | None]] | None = None,
 ) -> dict[str, Any]:
     """A cardsV2 message asking for today's DSR. Returns the message body.
 
@@ -108,19 +109,25 @@ def build_dsr_card(
             f"date, so {'it is' if count == 1 else 'they are'} not on this form ({ids}{more}). "
             "Please add both dates in OpenProject. Type TASKS to see their names."))
     sections: list[dict[str, Any]] = [{"widgets": intro}]
-    choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": True}] + [
-        {"text": c.name, "value": str(c.status_id), "selected": False} for c in status_choices
-    ]
+    prefill = prefill or {}
     for header, group in task_sections(tasks, due_soon_header(window_days)):
         widgets: list[dict[str, Any]] = []
         for task in group:
             wp = task.work_package_id
+            saved = prefill.get(wp, {})
+            saved_status = saved.get("status")
+            choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
+                {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
+                for c in status_choices
+            ]
             detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
             widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": f"{task.subject} ({detail})"}})
-            widgets.append({"textInput": {"name": hours_field(wp), "label": "Hours worked", "type": "SINGLE_LINE"}})
-            widgets.append({"textInput": {"name": work_field(wp), "label": "Work done", "type": "MULTIPLE_LINE"}})
-            widgets.append({"textInput": {"name": remaining_field(wp), "label": "Remaining work",
-                                          "type": "MULTIPLE_LINE"}})
+            widgets.append({"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE",
+                                                     saved.get("hours"))})
+            widgets.append({"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE",
+                                                     saved.get("work"))})
+            widgets.append({"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE",
+                                                     saved.get("remaining"))})
             widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
                                                "type": "DROPDOWN", "items": choice_items}})
         section: dict[str, Any] = {"widgets": widgets}
@@ -158,6 +165,14 @@ def _value(form_inputs: dict[str, Any], name: str) -> str:
     raw = form_inputs.get(name) or {}
     values = (raw.get("stringInputs") or {}).get("value") or []
     return str(values[0]).strip() if values else ""
+
+
+def _text_input(name: str, label: str, kind: str, value: str | None) -> dict[str, Any]:
+    """A text box, pre-filled with the value already saved for today when there is one."""
+    box: dict[str, Any] = {"name": name, "label": label, "type": kind}
+    if value:
+        box["value"] = value
+    return box
 
 
 def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[int]) -> ParsedForm:

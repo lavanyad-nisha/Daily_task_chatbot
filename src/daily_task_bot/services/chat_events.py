@@ -12,6 +12,7 @@ Security:
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from google.auth.transport import requests as google_requests
@@ -43,15 +44,8 @@ from daily_task_bot.domain.task_window import (
     is_missing_dates,
     window_group,
 )
-from daily_task_bot.services.dsr import (
-    DsrConflictError,
-    DsrValidationError,
-    EntryInput,
-    confirm_submission,
-    create_draft,
-)
 from daily_task_bot.services.dsr_preview import PreviewLine, build_preview_text
-from daily_task_bot.services.dsr_updates import TaskChange, apply_task_change
+from daily_task_bot.services.dsr_updates import TaskChange, apply_form_rows, apply_task_change
 from daily_task_bot.services.openproject_time_sync import push_status_now
 from daily_task_bot.services.project_catalog import CATALOG, descendants, find_by_id, find_by_name
 from daily_task_bot.services.routing_sync import load_routes, roles_by_project
@@ -219,6 +213,30 @@ async def status_choices_for(op_client: Any, settings: Settings) -> list[StatusC
     return [StatusChoice(sid, statuses[sid].name) for sid in sorted(settings.dsr_status_choices) if sid in statuses]
 
 
+def _fmt_hours(hours: Decimal) -> str:
+    return format(hours.normalize(), "f")
+
+
+def prefill_for(session: Session, employee: Employee, today: date) -> dict[int, dict[str, str | None]]:
+    """Today's saved entries by task, so the DSR form opens with them already filled in."""
+    submission = session.scalar(select(DsrSubmission).where(
+        DsrSubmission.employee_id == employee.id,
+        DsrSubmission.dsr_date == today,
+        DsrSubmission.is_current.is_(True),
+    ))
+    if submission is None:
+        return {}
+    return {
+        e.work_package_id: {
+            "hours": _fmt_hours(e.hours_spent),
+            "work": e.work_done,
+            "remaining": e.remaining_work,
+            "status": str(e.new_status_id) if e.new_status_id is not None else None,
+        }
+        for e in submission.entries
+    }
+
+
 async def dsr_card_for(session: Session, op_client: Any, settings: Settings, employee: Employee,
                        today: date) -> dict[str, Any]:
     overview = await task_overview(op_client, employee, settings, today)
@@ -229,6 +247,7 @@ async def dsr_card_for(session: Session, op_client: Any, settings: Settings, emp
         status_choices=await status_choices_for(op_client, settings),
         window_days=settings.task_window_days,
         missing_dates=overview.missing_dates,
+        prefill=prefill_for(session, employee, today),
     )
 
 
@@ -604,18 +623,17 @@ async def handle_chat_event(
                                         TaskRules.from_settings(settings))
         if problems:
             return _text("Nothing was recorded. " + "; ".join(problems))
-        try:
-            submission = create_draft(
-                session, employee_id=employee.id, dsr_date=today,
-                entries=[EntryInput(e.work_package_id, e.hours, e.work_done, e.remaining_work, e.new_status_id)
-                         for e in parsed.entries],
-                allowed_status_ids=frozenset(settings.dsr_status_choices),
-            )
-            confirm_submission(session, submission.id, now=now or datetime.now(), go_live=settings.dsr_go_live_date)
-        except DsrConflictError:
-            return _text("Your status report for today is already recorded.")
-        except DsrValidationError as exc:
-            return _text(f"Nothing was recorded: {exc}")
-        return _text(f"Thanks {employee.name}. {len(parsed.entries)} task(s) recorded for {today.isoformat()}.")
+        changes = [TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done,
+                              status_id=e.new_status_id, remaining_work=e.remaining_work)
+                   for e in parsed.entries]
+        saved, problems = apply_form_rows(
+            session, employee=employee, today=today, changes=changes,
+            allowed_status_ids=frozenset(settings.dsr_status_choices),
+            go_live=settings.dsr_go_live_date, now=now or datetime.now(),
+        )
+        reply = f"Thanks {employee.name}. {saved} task(s) recorded for {today.isoformat()}."
+        if problems:
+            reply += " Not saved: " + "; ".join(problems)
+        return _text(reply)
 
     return _text("Sorry, I did not understand that.")

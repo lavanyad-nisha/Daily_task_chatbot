@@ -92,8 +92,10 @@ and NEW-then-seen cases.
 3. Bot checks the form (today's date, no field errors, at least one entry with hours).
 4. Bot re-reads each task from OpenProject. Any task that is missing, closed, or not assigned to
    the employee rejects the whole submission. Nothing is saved.
-5. Bot saves a draft, then confirms it. One current DSR per employee per day; a second
-   submission is refused.
+5. Today's DSR is one record per employee per day. Updates (`UPDATE`, `STATUS`, free text) and the DSR form all
+   save into it. The form opens with today's saved updates already filled in. Submitting the form adds or changes
+   the rows it contains; rows it leaves blank are kept. A row already sent to OpenProject or Jibble is reported,
+   not changed.
 6. Confirmed entries are queued for OpenProject time-entry sync, only for DSRs on or after the
    go-live date. Sync re-checks open and assigned status before each write.
 
