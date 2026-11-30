@@ -348,3 +348,37 @@ def test_a_multi_space_client_without_routes_is_not_guessed(session):
     _link(session, "Duroflex", 45, OTHER)
     mapping, _ = resolve_project_spaces(session, PROJECTS, [46])
     assert mapping == {}
+
+
+@pytestmark_db
+def test_a_route_also_covers_the_projects_under_it(session):
+    projects = [*PROJECTS, ProjectRecord(48, "Duroflex - QA - Mobile", 46)]
+    _link(session, "Duroflex", 45, SPACE)
+    _link(session, "Duroflex", 45, OTHER)
+    session.add(ProjectSpaceRoute(openproject_project_id=46, space_id=OTHER, project_name="Duroflex - QA",
+                                  routed_by=ADMIN))
+    session.flush()
+    mapping, _ = resolve_project_spaces(session, projects, [48, 47])
+    assert mapping == {48: OTHER}  # 47 (Dev) has no route and the client has two spaces
+
+
+@pytestmark_db
+def test_an_old_link_without_a_client_row_still_counts_as_linked(session):
+    session.add(SpaceLink(space_id=SPACE, client_name="GPL", openproject_project_id=None, linked_by=ADMIN))
+    session.flush()
+    from daily_task_bot.services.space_links import describe_link, link_space
+    assert describe_link(session, space_id=SPACE) == "This space is linked to GPL."
+    reply = link_space(session, space_id=SPACE, query="TVS", linked_by=ADMIN, matches=[PROJECTS[3]])
+    assert reply == "This space is linked to GPL. Type UNLINK first, then LINK TVS."
+
+
+def test_a_routed_space_without_a_label_uses_its_id():
+    from datetime import date
+    from decimal import Decimal
+
+    from daily_task_bot.services.dsr_preview import PreviewLine, build_preview_text
+    text = build_preview_text(dsr_date=date(2026, 11, 30),
+                              lines=[PreviewLine(1, 46, Decimal(2), "checked the QA build")],
+                              roles_by_project={}, routes=[], project_spaces={46: OTHER})
+    assert f"{OTHER}:" in text
+    assert "Needs attention" not in text
