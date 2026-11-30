@@ -132,6 +132,15 @@ class MembershipRecord:
     role_names: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class ProjectRecord:
+    """One OpenProject project, reduced to what client setup needs."""
+
+    id: int
+    name: str
+    parent_id: int | None
+
+
 class OpenProjectClient:
     def __init__(
         self,
@@ -334,6 +343,26 @@ class OpenProjectClient:
             start_date=_parse_date(element.get("startDate")),
             due_date=_parse_date(element.get("dueDate")),
         )
+
+    async def list_projects(self) -> list[ProjectRecord]:
+        """GET /api/v3/projects, all pages. Read-only. Used to find clients and their sub-projects."""
+        results: list[ProjectRecord] = []
+        page = 1
+        while True:
+            data = await self._get("/api/v3/projects", params={"pageSize": PAGE_SIZE, "offset": page})
+            elements = data.get("_embedded", {}).get("elements", [])
+            for element in elements:
+                links = element.get("_links") or {}
+                parent = links.get("parent") or {}
+                results.append(ProjectRecord(
+                    id=element["id"],
+                    name=element.get("name") or "",
+                    parent_id=_id_from_href(parent.get("href")),
+                ))
+            if not elements or page * PAGE_SIZE >= data.get("total", 0):
+                break
+            page += 1
+        return results
 
     async def list_user_memberships(self) -> list[MembershipRecord]:
         """GET /api/v3/memberships, all pages. Read-only. User principals only (groups are skipped).

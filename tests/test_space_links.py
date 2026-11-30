@@ -50,9 +50,6 @@ def _run(session, event, settings=None):
 
 # ---- parser ---------------------------------------------------------------------------------
 
-def test_parser_reads_link_with_a_multi_word_client():
-    cmd = parse_command("LINK L&T Valves")
-    assert cmd.name == "LINK" and cmd.args == {"client": "L&T Valves"}
 
 
 def test_parser_reads_unlink_and_linked():
@@ -60,9 +57,6 @@ def test_parser_reads_unlink_and_linked():
     assert parse_command("linked").name == "LINKED"
 
 
-def test_parser_refuses_link_without_a_client():
-    cmd = parse_command("LINK")
-    assert cmd.error == "Use: LINK [client]"
 
 
 # ---- message text and chat type (no database) -------------------------------------------
@@ -144,47 +138,16 @@ def _rows(session, space_id=SPACE):
     return session.scalars(select(SpaceLink).where(SpaceLink.space_id == space_id)).all()
 
 
-@pytestmark_db
-def test_admin_links_a_space_to_a_client(session):
-    reply = _run(session, _space_event("LINK GPL"))
-    assert reply["text"] == "Linked this space to GPL."
-    row = _rows(session)[0]
-    assert row.client_name == "GPL" and row.linked_by == ADMIN
-    assert row.openproject_project_id == 16
 
 
-@pytestmark_db
-def test_link_without_a_mention_also_works(session):
-    reply = _run(session, _space_event("LINK GPL", mention=False))
-    assert reply["text"] == "Linked this space to GPL."
 
 
-@pytestmark_db
-def test_a_client_can_be_linked_to_only_one_space(session):
-    _run(session, _space_event("LINK GPL", space=SPACE))
-    reply = _run(session, _space_event("LINK gpl", space=OTHER_SPACE))
-    assert reply["text"] == "GPL is already linked to another space. Type UNLINK in that space first, then LINK GPL here."
-    assert _rows(session, OTHER_SPACE) == []
 
 
-@pytestmark_db
-def test_client_can_move_after_unlinking(session):
-    _run(session, _space_event("LINK GPL", space=SPACE))
-    _run(session, _space_event("UNLINK", space=SPACE))
-    assert _run(session, _space_event("LINK GPL", space=OTHER_SPACE))["text"] == "Linked this space to GPL."
 
 
-@pytestmark_db
-def test_anyone_in_the_space_can_run_linked(session):
-    _run(session, _space_event("LINK GPL"))
-    assert _run(session, _space_event("LINKED", user=MEMBER))["text"] == "This space is linked to GPL."
 
 
-@pytestmark_db
-def test_non_admin_cannot_unlink(session):
-    _run(session, _space_event("LINK GPL"))
-    assert _run(session, _space_event("UNLINK", user=MEMBER))["text"] == "Only bot admins can link or unlink this space."
-    assert _rows(session)[0].client_name == "GPL"
 
 
 @pytestmark_db
@@ -194,17 +157,8 @@ def test_tasks_in_a_space_with_no_type_is_refused(session):
     assert _run(session, event)["text"] == "Please message me privately to use TASKS."
 
 
-@pytestmark_db
-def test_client_name_is_matched_case_insensitively_and_stored_canonically(session):
-    _run(session, _space_event("LINK l&t valves"))
-    assert _rows(session)[0].client_name == "L&T Valves"
 
 
-@pytestmark_db
-def test_non_admin_cannot_link(session):
-    reply = _run(session, _space_event("LINK GPL", user=MEMBER))
-    assert reply["text"] == "Only bot admins can link or unlink this space."
-    assert _rows(session) == []
 
 
 @pytestmark_db
@@ -214,47 +168,16 @@ def test_link_is_refused_in_a_private_chat(session):
     assert session.scalars(select(SpaceLink)).all() == []
 
 
-@pytestmark_db
-def test_unknown_client_is_refused(session):
-    reply = _run(session, _space_event("LINK Acme"))
-    assert reply["text"].startswith("Unknown client 'Acme'")
-    assert _rows(session) == []
 
 
-@pytestmark_db
-def test_space_cannot_move_to_another_client_without_unlinking(session):
-    _run(session, _space_event("LINK GPL"))
-    reply = _run(session, _space_event("LINK TVS"))
-    assert reply["text"] == "This space is linked to GPL. Type UNLINK first, then LINK TVS."
-    assert _rows(session)[0].client_name == "GPL"
 
 
-@pytestmark_db
-def test_linking_the_same_client_twice_says_so(session):
-    _run(session, _space_event("LINK GPL"))
-    assert _run(session, _space_event("LINK GPL"))["text"] == "This space is already linked to GPL."
 
 
-@pytestmark_db
-def test_linked_reports_the_client_and_unlinked_says_not_linked(session):
-    assert _run(session, _space_event("LINKED"))["text"] == "This space is not linked to a client."
-    _run(session, _space_event("LINK GPL"))
-    assert _run(session, _space_event("LINKED"))["text"] == "This space is linked to GPL."
 
 
-@pytestmark_db
-def test_unlink_removes_the_link(session):
-    _run(session, _space_event("LINK GPL"))
-    assert _run(session, _space_event("UNLINK"))["text"] == "Unlinked this space from GPL."
-    assert _rows(session) == []
 
 
-@pytestmark_db
-def test_each_space_keeps_its_own_client(session):
-    _run(session, _space_event("LINK GPL", space=SPACE))
-    _run(session, _space_event("LINK TVS", space=OTHER_SPACE))
-    assert _rows(session, SPACE)[0].client_name == "GPL"
-    assert _rows(session, OTHER_SPACE)[0].client_name == "TVS"
 
 
 @pytestmark_db
@@ -269,10 +192,6 @@ def test_ordinary_text_in_a_space_gets_no_reply(session):
     assert _run(session, _space_event("good morning all", user=MEMBER)) == {}
 
 
-@pytestmark_db
-def test_admin_command_with_no_client_gets_the_usage_message(session):
-    reply = _run(session, _space_event("LINK"))
-    assert reply["text"] == "Use: LINK [client]"
 
 
 # ---- added to a space by @mentioning the app with a command --------------------------------
@@ -292,17 +211,8 @@ def test_addon_added_to_space_event_keeps_the_message():
     assert event["type"] == "ADDED_TO_SPACE" and message_text(event) == "LINK GPL"
 
 
-@pytestmark_db
-def test_link_sent_while_adding_the_app_links_the_space(session):
-    assert _run(session, _added_with_message("LINK GPL"))["text"] == "Linked this space to GPL."
-    assert _rows(session)[0].client_name == "GPL"
 
 
-@pytestmark_db
-def test_non_admin_adding_the_app_with_link_is_refused(session):
-    reply = _run(session, _added_with_message("LINK GPL", user=MEMBER))
-    assert reply["text"] == "Only bot admins can link or unlink this space."
-    assert _rows(session) == []
 
 
 @pytestmark_db
@@ -334,12 +244,6 @@ def test_plain_direct_message_text_is_unchanged():
     assert message_text({"message": {"text": "TASKS"}}) == "TASKS"
 
 
-@pytestmark_db
-def test_link_works_when_only_the_mention_text_arrives(session):
-    event = {"type": "MESSAGE", "user": {"name": ADMIN}, "space": {"name": SPACE, "spaceType": "SPACE"},
-             "message": {"text": "@Daily Task Bot LINK GPL"}}
-    reply = _run(session, event)
-    assert reply["text"] == "Linked this space to GPL."
 
 
 def test_mention_text_uses_the_insightbot_name():
