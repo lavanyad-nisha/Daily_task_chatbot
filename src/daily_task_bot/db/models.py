@@ -319,13 +319,12 @@ class RoutedPost(TimestampMixin, Base):
 
 
 class SpaceLink(TimestampMixin, Base):
-    """Which client a Chat space belongs to. One client per space and one space per client;
-    an unlinked space gets nothing."""
+    """Which client a Chat space belongs to. One client per space; a client may have several spaces.
+    An unlinked space gets nothing."""
 
     __tablename__ = "space_links"
     __table_args__ = (
         CheckConstraint("length(trim(client_name)) > 0", name="client_name_not_blank"),
-        UniqueConstraint("client_name", name="uq_space_links_client_name"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -334,3 +333,29 @@ class SpaceLink(TimestampMixin, Base):
     # The client's OpenProject parent project (sub-projects are resolved from it in T2).
     openproject_project_id: Mapped[int | None] = mapped_column(Integer)
     linked_by: Mapped[str] = mapped_column(String(100))
+
+
+class Client(TimestampMixin, Base):
+    """A client, created by LINK from its OpenProject parent project. Replaces the server settings list."""
+
+    __tablename__ = "clients"
+    __table_args__ = (
+        CheckConstraint("length(trim(name)) > 0", name="name_not_blank"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    openproject_project_id: Mapped[int] = mapped_column(Integer, unique=True)
+    created_by: Mapped[str] = mapped_column(String(100))
+
+
+class ProjectSpaceRoute(TimestampMixin, Base):
+    """Which Chat space receives one OpenProject sub-project's updates. Set by ROUTE in the space."""
+
+    __tablename__ = "project_space_routes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    openproject_project_id: Mapped[int] = mapped_column(Integer, unique=True)
+    space_id: Mapped[str] = mapped_column(String(100))
+    project_name: Mapped[str] = mapped_column(String(200))
+    routed_by: Mapped[str] = mapped_column(String(100))

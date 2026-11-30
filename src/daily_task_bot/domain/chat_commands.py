@@ -44,11 +44,15 @@ def parse_command(text: str) -> Command:
     if word in ("UNLINK", "LINKED"):
         return Command(word)
 
-    if word == "LINK":
-        client = " ".join(parts[1:]).strip()
-        if not client:
-            return Command("ERROR", error="Use: LINK [client]")
-        return Command("LINK", {"client": client})
+    if word in ("LINK", "ROUTE", "UNROUTE"):
+        rest = parts[1:]
+        refresh = len(rest) > 1 and rest[-1].casefold() == "refresh"
+        if refresh:
+            rest = rest[:-1]
+        query = " ".join(rest).strip()
+        if not query:
+            return Command("ERROR", error=f"Use: {word} [name or ID]")
+        return Command(word, {"query": query, "refresh": refresh})
 
     if word == "UPDATE":
         if len(parts) < 4:

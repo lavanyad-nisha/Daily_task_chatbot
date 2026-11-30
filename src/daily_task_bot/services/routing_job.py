@@ -23,6 +23,7 @@ from daily_task_bot.services.chat_events import local_today
 from daily_task_bot.services.dsr_preview import PreviewLine
 from daily_task_bot.services.routed_posting import plan_routed_posts, send_plans
 from daily_task_bot.services.routing_sync import load_routes, roles_by_project, sync_employee_roles
+from daily_task_bot.services.routing_targets import load_projects, resolve_project_spaces
 from daily_task_bot.services.summarizer import (
     AI_METHOD,
     AI_TIMEOUT_SECONDS,
@@ -96,6 +97,7 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
         session.commit()
 
     statuses = await op_client.get_statuses()
+    projects = await load_projects(op_client)
     pilot = set(settings.pilot_chat_user_ids)
     with session_factory() as session:
         employees = [
@@ -113,9 +115,11 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
             done_spaces = set(session.scalars(select(RoutedPost.space_id).where(
                 RoutedPost.employee_id == employee.id, RoutedPost.post_date == day)))
             roles = roles_by_project(session, employee.id)
+            project_spaces, labels = resolve_project_spaces(session, projects, {l.project_id for l in lines})
             # Plan first without summaries, so entries for spaces already posted are never summarised.
             draft = plan_routed_posts(employee_name=employee.name, dsr_date=day, lines=lines,
-                                      roles_by_project=roles, routes=routes)
+                                      roles_by_project=roles, routes=routes,
+                                      project_spaces=project_spaces, labels=labels)
             pending_ids = {wp for p in draft.posts if p.space_id not in done_spaces for wp in p.work_package_ids}
             if not pending_ids:
                 report["already_posted"] += 1
@@ -133,6 +137,7 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
             plan = plan_routed_posts(
                 employee_name=employee.name, dsr_date=day, lines=lines,
                 roles_by_project=roles, routes=routes, summaries=summaries,
+                project_spaces=project_spaces, labels=labels,
             )
             report["flagged"] += len(plan.flagged)
             posts = [p for p in plan.posts if p.space_id not in done_spaces]

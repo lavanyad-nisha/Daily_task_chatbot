@@ -4,7 +4,7 @@ Routing rules live in domain/routing.py. Entries that cannot be routed are liste
 "Needs attention" and are held for review. They do not stop the routed entries.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -32,12 +32,22 @@ def route_lines(
     lines: Sequence[PreviewLine],
     roles_by_project: dict[int, list[str]],
     routes: Sequence[Route],
+    project_spaces: Mapping[int, str] | None = None,
+    labels: Mapping[str, str] | None = None,
 ) -> RoutingResult:
+    """project_spaces (from routing_targets) is tried first. The older role-based routes are the fallback."""
     result = RoutingResult(labels={r.chat_space_id: (r.space_label or r.chat_space_id)
                                    for r in routes if r.is_active})
+    result.labels.update(labels or {})
+    project_spaces = project_spaces or {}
     for line in lines:
         if line.project_id is None:
             result.flagged.append((line, line.note or "work package has no project"))
+            continue
+        target = project_spaces.get(line.project_id)
+        if target is not None:
+            result.grouped.setdefault(target, []).append(line)
+            result.labels.setdefault(target, target)
             continue
         roles = roles_by_project.get(line.project_id, [])
         decision = resolve_route(line.project_id, roles, routes)
@@ -57,11 +67,13 @@ def build_preview_text(
     lines: Sequence[PreviewLine],
     roles_by_project: dict[int, list[str]],
     routes: Sequence[Route],
+    project_spaces: Mapping[int, str] | None = None,
+    labels: Mapping[str, str] | None = None,
 ) -> str:
     if not lines:
         return f"No entries saved for {dsr_date.isoformat()} yet."
 
-    result = route_lines(lines, roles_by_project, routes)
+    result = route_lines(lines, roles_by_project, routes, project_spaces=project_spaces, labels=labels)
     out = [f"Preview for {dsr_date.isoformat()}:"]
     for space in sorted(result.grouped, key=lambda s: result.labels[s]):
         out.append(f"\n{result.labels[space]}:")

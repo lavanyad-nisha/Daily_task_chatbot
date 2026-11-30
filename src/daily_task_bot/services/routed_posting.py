@@ -5,7 +5,7 @@ Each space gets one message per employee per day, listing only the entries route
 Entries without a route are not posted; they are returned for review.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -36,9 +36,12 @@ def plan_routed_posts(
     roles_by_project: dict[int, list[str]],
     routes: Sequence[Route],
     summaries: dict[int, str] | None = None,
+    project_spaces: Mapping[int, str] | None = None,
+    labels: Mapping[str, str] | None = None,
 ) -> PostingPlan:
     """summaries maps work package ID to its summary. Missing entries use the employee's own text."""
-    result: RoutingResult = route_lines(lines, roles_by_project, routes)
+    result: RoutingResult = route_lines(lines, roles_by_project, routes,
+                                        project_spaces=project_spaces, labels=labels)
     summaries = summaries or {}
     posts: list[PostPlan] = []
     for space in sorted(result.grouped, key=lambda s: result.labels[s]):
