@@ -21,7 +21,13 @@ from sqlalchemy.orm import Session
 from daily_task_bot.clients.openproject import Status, WorkPackageDetail
 from daily_task_bot.config import Settings, get_settings
 from daily_task_bot.db.engine import assert_test_database, make_engine, make_session_factory
-from daily_task_bot.db.models import DsrSubmission, Employee, ExternalSyncRecord, ReminderSent
+from daily_task_bot.db.models import (
+    DsrEntry,
+    DsrSubmission,
+    Employee,
+    ExternalSyncRecord,
+    ReminderSent,
+)
 from daily_task_bot.domain.models import WorkPackage
 from daily_task_bot.services.chat_events import handle_chat_event
 from daily_task_bot.services.chat_reminders import run_reminder_cycle, send_evening_reminders
@@ -172,11 +178,14 @@ def test_task_not_assigned_to_the_employee_refuses_the_whole_submission(session)
     assert session.scalar(select(DsrSubmission.id).where(DsrSubmission.employee_id == emp.id)) is None
 
 
-def test_second_submission_for_the_same_day_is_refused(session):
-    _employee(session)
+def test_second_submission_for_the_same_day_updates_the_same_day(session):
+    emp = _employee(session)
     _handle(session, _submit_event({2481: ("1", "first", "")}))
-    body = _handle(session, _submit_event({2481: ("1", "again", "")}))
-    assert "already recorded" in body["text"]
+    body = _handle(session, _submit_event({2481: ("2", "again", "")}))
+    assert "1 task(s) recorded" in body["text"]
+    entries = session.scalars(select(DsrEntry).join(DsrSubmission)
+                              .where(DsrSubmission.employee_id == emp.id)).all()
+    assert len(entries) == 1 and entries[0].work_done == "again"
 
 
 def test_submission_for_another_day_is_refused(session):

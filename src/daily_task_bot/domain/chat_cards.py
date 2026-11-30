@@ -9,6 +9,7 @@ Card structure follows the Chat API cardsV2 format. Each assigned task gets:
 Form input names encode the work package ID, so the submission can be mapped back exactly.
 """
 
+import html
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -84,15 +85,37 @@ def _text(value: str) -> dict[str, Any]:
     return {"textParagraph": {"text": value}}
 
 
+# Mid-tone colours, readable on both the light and the dark Chat theme. Chat allows colour only inside
+# text. The greeting has no colour, so Chat picks its own readable text colour.
+COLOR_NOTE = "#718096"      # grey
+COLOR_OVERDUE = "#C05621"   # muted orange
+COLOR_SOON = "#3182CE"      # muted blue
+
+
+def _styled(text: str, color: str | None = None, bold: bool = False) -> str:
+    """Chat text formatting. The text is escaped first, so names and subjects cannot add markup."""
+    out = html.escape(text, quote=False)
+    if bold:
+        out = f"<b>{out}</b>"
+    if color:
+        out = f'<font color="{color}">{out}</font>'
+    return out
+
+
+def _styled_text(text: str, color: str | None = None, bold: bool = False) -> dict[str, Any]:
+    return _text(_styled(text, color, bold))
+
+
 def build_dsr_card(
     *, employee_name: str, dsr_date: date, tasks: list[CardTask], status_choices: list[StatusChoice],
     window_days: int = 7, missing_dates: list[CardTask] | None = None,
+    prefill: dict[int, dict[str, str | None]] | None = None,
 ) -> dict[str, Any]:
     """A cardsV2 message asking for today's DSR. Returns the message body.
 
     Overdue tasks and tasks due soon get their own card sections, each with a header.
     """
-    intro: list[dict[str, Any]] = [_text(
+    intro: list[dict[str, Any]] = [_styled_text(
         f"Hi {employee_name}, please submit your work for {dsr_date.isoformat()}. "
         "Leave hours blank for tasks you did not work on."
     )]
@@ -108,24 +131,32 @@ def build_dsr_card(
             f"date, so {'it is' if count == 1 else 'they are'} not on this form ({ids}{more}). "
             "Please add both dates in OpenProject. Type TASKS to see their names."))
     sections: list[dict[str, Any]] = [{"widgets": intro}]
-    choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": True}] + [
-        {"text": c.name, "value": str(c.status_id), "selected": False} for c in status_choices
-    ]
+    prefill = prefill or {}
     for header, group in task_sections(tasks, due_soon_header(window_days)):
         widgets: list[dict[str, Any]] = []
         for task in group:
             wp = task.work_package_id
+            saved = prefill.get(wp, {})
+            saved_status = saved.get("status")
+            choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
+                {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
+                for c in status_choices
+            ]
             detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
-            widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": f"{task.subject} ({detail})"}})
-            widgets.append({"textInput": {"name": hours_field(wp), "label": "Hours worked", "type": "SINGLE_LINE"}})
-            widgets.append({"textInput": {"name": work_field(wp), "label": "Work done", "type": "MULTIPLE_LINE"}})
-            widgets.append({"textInput": {"name": remaining_field(wp), "label": "Remaining work",
-                                          "type": "MULTIPLE_LINE"}})
+            text = _styled(task.subject, bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
+            widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": text}})
+            widgets.append({"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE",
+                                                     saved.get("hours"))})
+            widgets.append({"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE",
+                                                     saved.get("work"))})
+            widgets.append({"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE",
+                                                     saved.get("remaining"))})
             widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
                                                "type": "DROPDOWN", "items": choice_items}})
         section: dict[str, Any] = {"widgets": widgets}
-        if header:
-            section["header"] = header
+        if header:  # a coloured heading inside the section, which Chat renders as formatted text
+            colour = COLOR_OVERDUE if header == OVERDUE_HEADER else COLOR_SOON
+            widgets.insert(0, _styled_text(header, colour, bold=True))
         sections.append(section)
     if tasks:
         sections.append({"widgets": [{"buttonList": {"buttons": [{
@@ -134,7 +165,8 @@ def build_dsr_card(
                                    "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()}]}},
         }]}}]})
     return {"cardsV2": [{"cardId": "dsr-form", "card": {
-        "header": {"title": "Daily status report"},
+        "header": {"title": "Daily status report",
+                   "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": sections,
     }}]}
 
@@ -158,6 +190,14 @@ def _value(form_inputs: dict[str, Any], name: str) -> str:
     raw = form_inputs.get(name) or {}
     values = (raw.get("stringInputs") or {}).get("value") or []
     return str(values[0]).strip() if values else ""
+
+
+def _text_input(name: str, label: str, kind: str, value: str | None) -> dict[str, Any]:
+    """A text box, pre-filled with the value already saved for today when there is one."""
+    box: dict[str, Any] = {"name": name, "label": label, "type": kind}
+    if value:
+        box["value"] = value
+    return box
 
 
 def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[int]) -> ParsedForm:
