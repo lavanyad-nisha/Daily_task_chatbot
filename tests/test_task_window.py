@@ -32,7 +32,7 @@ def test_closed_task_is_not_eligible():
 
 
 def test_tested_passed_and_resolved_are_completed_and_not_eligible():
-    assert COMPLETED_STATUS_IDS == frozenset({10, 16, 17})
+    assert COMPLETED_STATUS_IDS == frozenset({8, 10, 16, 17})
     for status_id in (10, 16, 17):
         assert not is_eligible(wp(1, status_id=status_id))
 
