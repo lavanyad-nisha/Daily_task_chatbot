@@ -162,7 +162,7 @@ def test_form_submit_after_an_update_adds_the_other_rows_to_the_same_day(session
         102: ("1", "retested login", "next", "10"),
         103: ("", "", "", NO_CHANGE),            # blank, left out
     }))
-    assert reply["text"].startswith("Thanks ") and "2 task(s) recorded" in reply["text"]
+    assert reply["text"].startswith("Thanks ") and "1 task(s) recorded" in reply["text"]  # #101 unchanged
     assert "already recorded" not in reply["text"]
     entries = _entries(session)
     assert sorted(e.work_package_id for e in entries) == [101, 102]
@@ -178,5 +178,29 @@ def test_form_row_for_a_sent_task_is_reported_not_changed(session):
                                    payload_hash="a" * 64, status="sent", sent_at=datetime.now(TZ)))
     session.flush()
     reply = _run(session, _submit({101: ("3", "changed", "", NO_CHANGE)}))
-    assert "Not saved: #101:" in reply["text"]
-    assert entry.hours_spent == Decimal("2")
+    assert "Not saved: #101 was already sent" in reply["text"]
+    assert entry.hours_spent == Decimal(2)
+
+
+def _send(entry):
+    return ExternalSyncRecord(dsr_entry_id=entry.id, employee_id=entry.submission.employee_id,
+                              target="openproject_time", idempotency_key=f"test-sent-{entry.id}",
+                              payload_hash="a" * 64, status="sent", sent_at=datetime.now(TZ))
+
+
+@pytestmark_db
+def test_an_unchanged_sent_row_from_the_pre_filled_form_is_skipped_quietly(session):
+    _run(session, _message("UPDATE 1 2 done"))
+    entry = _entries(session)[0]
+    session.add(_send(entry))
+    session.flush()
+    reply = _run(session, _submit({101: ("2", "done", "", NO_CHANGE), 102: ("1", "retested", "", NO_CHANGE)}))
+    assert "1 task(s) recorded" in reply["text"]
+    assert "Not saved" not in reply["text"]
+
+
+@pytestmark_db
+def test_submitting_the_pre_filled_form_unchanged_says_nothing_changed(session):
+    _run(session, _message("UPDATE 1 2 done"))
+    reply = _run(session, _submit({101: ("2", "done", "", NO_CHANGE)}))
+    assert reply["text"].startswith("Nothing changed.")

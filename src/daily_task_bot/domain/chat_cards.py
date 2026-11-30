@@ -1,5 +1,3 @@
-import html
-
 """Google Chat DSR card and form parsing. Pure: no I/O.
 
 Card structure follows the Chat API cardsV2 format. Each assigned task gets:
@@ -11,6 +9,7 @@ Card structure follows the Chat API cardsV2 format. Each assigned task gets:
 Form input names encode the work package ID, so the submission can be mapped back exactly.
 """
 
+import html
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -86,11 +85,11 @@ def _text(value: str) -> dict[str, Any]:
     return {"textParagraph": {"text": value}}
 
 
-# Mild colours that read well on light and dark Chat themes. Chat allows colour only inside text.
-COLOR_GREETING = "#2D3748"  # dark slate
+# Mid-tone colours, readable on both the light and the dark Chat theme. Chat allows colour only inside
+# text. The greeting has no colour, so Chat picks its own readable text colour.
 COLOR_NOTE = "#718096"      # grey
-COLOR_OVERDUE = "#9C4221"   # muted terracotta
-COLOR_SOON = "#2C5282"      # muted blue
+COLOR_OVERDUE = "#C05621"   # muted orange
+COLOR_SOON = "#3182CE"      # muted blue
 
 
 def _styled(text: str, color: str | None = None, bold: bool = False) -> str:
@@ -118,7 +117,7 @@ def build_dsr_card(
     """
     intro: list[dict[str, Any]] = [_styled_text(
         f"Hi {employee_name}, please submit your work for {dsr_date.isoformat()}. "
-        "Leave hours blank for tasks you did not work on.", COLOR_GREETING
+        "Leave hours blank for tasks you did not work on."
     )]
     if not tasks:
         intro.append(_text(f"You have no overdue tasks and none due in the next {window_days} days."))

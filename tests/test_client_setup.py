@@ -382,3 +382,11 @@ def test_a_routed_space_without_a_label_uses_its_id():
                               roles_by_project={}, routes=[], project_spaces={46: OTHER})
     assert f"{OTHER}:" in text
     assert "Needs attention" not in text
+
+
+@pytestmark_db
+def test_route_finds_a_sub_project_made_after_the_list_was_cached(session):
+    op = FakeOpenProject()
+    _run(session, _event("LINK Duroflex"), op)
+    op.projects.append(ProjectRecord(70, "Duroflex - UAT", 45))  # created in OpenProject a minute ago
+    assert _run(session, _event("ROUTE Duroflex - UAT"), op) == "Routed Duroflex - UAT to this space."

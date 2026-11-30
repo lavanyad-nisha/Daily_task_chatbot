@@ -440,8 +440,11 @@ async def _run_space_admin(command: Any, *, session: Session, op_client: Any, sp
         return "Link this space to a client first, with LINK [client name]."
     under_client = descendants(projects, client.openproject_project_id)
     if command.name == "ROUTE":
-        return route_sub_project(session, space_id=space_id, query=query, routed_by=user,
-                                 sub_projects=_matches(under_client, query))
+        matches = _matches(under_client, query)
+        if not matches and not refresh:  # a sub-project made in the last hour: read OpenProject once more
+            projects = await CATALOG.projects(op_client.list_projects, refresh=True)
+            matches = _matches(descendants(projects, client.openproject_project_id), query)
+        return route_sub_project(session, space_id=space_id, query=query, routed_by=user, sub_projects=matches)
     return unroute_sub_project(session, space_id=space_id, query=query, sub_projects=under_client)
 
 
@@ -635,9 +638,22 @@ async def handle_chat_event(
             allowed_status_ids=frozenset(settings.dsr_status_choices),
             go_live=settings.dsr_go_live_date, now=now or datetime.now(),
         )
-        reply = f"Thanks {employee.name}. {saved} task(s) recorded for {today.isoformat()}."
+        if saved:
+            reply = f"Thanks {employee.name}. {len(saved)} task(s) recorded for {today.isoformat()}."
+        elif not problems:
+            reply = f"Nothing changed. Your report for {today.isoformat()} is already saved."
+        else:
+            reply = "Nothing was saved."
         if problems:
-            reply += " Not saved: " + "; ".join(problems)
+            reply += " Not saved: " + "; ".join(problems) + "."
+        if immediate_status_enabled(settings):
+            with_status = {c.work_package_id for c in changes if c.status_id is not None}
+            for wp_id in saved:
+                if wp_id in with_status:
+                    pushed = await _push_status_for(session, op_client, settings, employee, today,
+                                                    wp_id, now or datetime.now())
+                    if pushed:
+                        reply += f"\n{pushed}"
         return _text(reply)
 
     return _text("Sorry, I did not understand that.")

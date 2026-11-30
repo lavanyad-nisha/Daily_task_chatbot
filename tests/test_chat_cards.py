@@ -167,3 +167,9 @@ def test_subjects_and_names_are_escaped_before_formatting():
     assert "<b>x</b>" not in row
     greeting = card["cardsV2"][0]["card"]["sections"][0]["widgets"][0]["textParagraph"]["text"]
     assert "A &amp; B" in greeting
+
+
+def test_the_greeting_keeps_chat_s_own_text_colour():
+    card = build_dsr_card(employee_name="Asha", dsr_date=date(2026, 11, 30), tasks=[], status_choices=[])
+    greeting = card["cardsV2"][0]["card"]["sections"][0]["widgets"][0]["textParagraph"]["text"]
+    assert greeting.startswith("Hi Asha") and "<font" not in greeting

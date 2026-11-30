@@ -155,19 +155,40 @@ def apply_form_rows(
     allowed_status_ids: frozenset[int],
     go_live: date | None,
     now: datetime,
-) -> tuple[int, list[str]]:
-    """Save the rows from the DSR form with the same rules as UPDATE. Returns (rows saved, problems).
+) -> tuple[list[int], list[str]]:
+    """Save the rows from the DSR form with the same rules as UPDATE. Returns (task IDs saved, problems).
 
     Rows already saved today are updated in place, so the form adds to the day's DSR instead of
-    replacing it. A sent or locked row is reported, not changed.
+    replacing it. The form opens pre-filled, so a row that matches what is saved is skipped: it is not
+    re-saved and not reported, even when it has already been sent. A changed row that was already sent
+    is reported, not changed.
     """
-    saved = 0
+    submission = _todays_submission(session, employee, today)
+    current = {e.work_package_id: e for e in submission.entries} if submission else {}
+    saved: list[int] = []
     problems: list[str] = []
     for change in changes:
+        entry = current.get(change.work_package_id)
+        if entry is not None and _unchanged(entry, change):
+            continue
         message = apply_task_change(session, employee=employee, today=today, change=change,
                                     allowed_status_ids=allowed_status_ids, go_live=go_live, now=now)
         if message.startswith("Saved task #"):
-            saved += 1
+            saved.append(change.work_package_id)
         else:
-            problems.append(f"#{change.work_package_id}: {message}")
+            problems.append(f"#{change.work_package_id} {_short_reason(message)}")
     return saved, problems
+
+
+def _unchanged(entry: DsrEntry, change: TaskChange) -> bool:
+    """True when the form row asks for nothing new. Blank remaining work and 'No change' mean keep."""
+    return ((change.hours is None or change.hours == entry.hours_spent)
+            and (change.work_done is None or change.work_done == entry.work_done)
+            and (change.remaining_work is None or change.remaining_work == entry.remaining_work)
+            and (change.status_id is None or change.status_id == entry.new_status_id))
+
+
+def _short_reason(message: str) -> str:
+    if message == LOCKED_MESSAGE:
+        return "was already sent to OpenProject or Jibble, so it cannot be changed yet"
+    return message.removeprefix("Nothing was saved: ").rstrip(".")
