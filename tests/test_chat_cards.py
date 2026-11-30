@@ -56,7 +56,14 @@ def test_card_without_tasks_says_so_and_has_no_submit_button():
 
 
 def _section_headers(card):
-    return [s.get("header") for s in card["cardsV2"][0]["card"]["sections"]]
+    """The coloured heading at the top of each section (None for sections without one)."""
+    import re
+    headings = []
+    for section in card["cardsV2"][0]["card"]["sections"]:
+        first = (section.get("widgets") or [{}])[0].get("textParagraph", {}).get("text", "")
+        match = re.fullmatch(r'<font color="[^"]+"><b>(.+)</b></font>', first)
+        headings.append(match.group(1) if match else None)
+    return headings
 
 
 def test_card_puts_overdue_and_due_soon_tasks_in_their_own_sections():
@@ -67,8 +74,10 @@ def test_card_puts_overdue_and_due_soon_tasks_in_their_own_sections():
     )
     assert _section_headers(card) == [None, "Overdue", "Due in the next 7 days", None]
     sections = card["cardsV2"][0]["card"]["sections"]
-    assert sections[1]["widgets"][0]["decoratedText"]["text"] == "Late one (In progress, due 20 Nov)"
-    assert sections[2]["widgets"][0]["decoratedText"]["text"] == "Soon one (In progress, due 25 Nov)"
+    late = sections[1]["widgets"][1]["decoratedText"]["text"]
+    assert "Late one" in late and "(In progress, due 20 Nov)" in late
+    soon = sections[2]["widgets"][1]["decoratedText"]["text"]
+    assert "Soon one" in soon and "(In progress, due 25 Nov)" in soon
     assert "buttonList" in sections[3]["widgets"][0]
 
 
@@ -143,3 +152,18 @@ def test_card_names_tasks_missing_dates_by_id():
 def test_card_has_no_missing_dates_note_when_there_are_none():
     texts = [w.get("textParagraph", {}).get("text", "") for w in _widgets(_card([2481]))]
     assert not any(t.startswith("Missing dates") for t in texts)
+
+
+def test_subjects_and_names_are_escaped_before_formatting():
+    from datetime import date as _date
+
+    from daily_task_bot.domain.chat_cards import CardTask, build_dsr_card
+
+    card = build_dsr_card(employee_name="A & B", dsr_date=_date(2026, 11, 23),
+                          tasks=[CardTask(1, "<b>x</b> & y", "New")], status_choices=[])
+    widgets = [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    row = next(w["decoratedText"]["text"] for w in widgets if "decoratedText" in w)
+    assert "&lt;b&gt;x&lt;/b&gt; &amp; y" in row
+    assert "<b>x</b>" not in row
+    greeting = card["cardsV2"][0]["card"]["sections"][0]["widgets"][0]["textParagraph"]["text"]
+    assert "A &amp; B" in greeting

@@ -1,3 +1,5 @@
+import html
+
 """Google Chat DSR card and form parsing. Pure: no I/O.
 
 Card structure follows the Chat API cardsV2 format. Each assigned task gets:
@@ -84,6 +86,27 @@ def _text(value: str) -> dict[str, Any]:
     return {"textParagraph": {"text": value}}
 
 
+# Mild colours that read well on light and dark Chat themes. Chat allows colour only inside text.
+COLOR_GREETING = "#2D3748"  # dark slate
+COLOR_NOTE = "#718096"      # grey
+COLOR_OVERDUE = "#9C4221"   # muted terracotta
+COLOR_SOON = "#2C5282"      # muted blue
+
+
+def _styled(text: str, color: str | None = None, bold: bool = False) -> str:
+    """Chat text formatting. The text is escaped first, so names and subjects cannot add markup."""
+    out = html.escape(text, quote=False)
+    if bold:
+        out = f"<b>{out}</b>"
+    if color:
+        out = f'<font color="{color}">{out}</font>'
+    return out
+
+
+def _styled_text(text: str, color: str | None = None, bold: bool = False) -> dict[str, Any]:
+    return _text(_styled(text, color, bold))
+
+
 def build_dsr_card(
     *, employee_name: str, dsr_date: date, tasks: list[CardTask], status_choices: list[StatusChoice],
     window_days: int = 7, missing_dates: list[CardTask] | None = None,
@@ -93,9 +116,9 @@ def build_dsr_card(
 
     Overdue tasks and tasks due soon get their own card sections, each with a header.
     """
-    intro: list[dict[str, Any]] = [_text(
+    intro: list[dict[str, Any]] = [_styled_text(
         f"Hi {employee_name}, please submit your work for {dsr_date.isoformat()}. "
-        "Leave hours blank for tasks you did not work on."
+        "Leave hours blank for tasks you did not work on.", COLOR_GREETING
     )]
     if not tasks:
         intro.append(_text(f"You have no overdue tasks and none due in the next {window_days} days."))
@@ -121,7 +144,8 @@ def build_dsr_card(
                 for c in status_choices
             ]
             detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
-            widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": f"{task.subject} ({detail})"}})
+            text = _styled(task.subject, bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
+            widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": text}})
             widgets.append({"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE",
                                                      saved.get("hours"))})
             widgets.append({"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE",
@@ -131,8 +155,9 @@ def build_dsr_card(
             widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
                                                "type": "DROPDOWN", "items": choice_items}})
         section: dict[str, Any] = {"widgets": widgets}
-        if header:
-            section["header"] = header
+        if header:  # a coloured heading inside the section, which Chat renders as formatted text
+            colour = COLOR_OVERDUE if header == OVERDUE_HEADER else COLOR_SOON
+            widgets.insert(0, _styled_text(header, colour, bold=True))
         sections.append(section)
     if tasks:
         sections.append({"widgets": [{"buttonList": {"buttons": [{
@@ -141,7 +166,8 @@ def build_dsr_card(
                                    "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()}]}},
         }]}}]})
     return {"cardsV2": [{"cardId": "dsr-form", "card": {
-        "header": {"title": "Daily status report"},
+        "header": {"title": "Daily status report",
+                   "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": sections,
     }}]}
 
