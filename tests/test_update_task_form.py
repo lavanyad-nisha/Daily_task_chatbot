@@ -208,3 +208,17 @@ def test_update_with_an_id_saves_directly(session):
     _run(session, _message("UPDATE 2481 1.5 login checked"))
     entry = session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2481))
     assert entry.hours_spent == 1.5
+
+
+@pytestmark_db
+def test_empty_dsr_form_is_not_saved_and_asks_to_fill_it_in(session):
+    event = {"type": "CARD_CLICKED", "user": {"name": CHAT_USER},
+             "space": {"name": "spaces/DM", "type": "DM", "spaceType": "DIRECT_MESSAGE"},
+             "common": {"invokedFunction": SUBMIT_FUNCTION, "parameters": {"dsr_date": TODAY.isoformat()},
+                        "formInputs": {hours_field(2232): {"stringInputs": {"value": [""]}},
+                                       work_field(2232): {"stringInputs": {"value": [""]}},
+                                       remaining_field(2232): {"stringInputs": {"value": [""]}},
+                                       status_field(2232): {"stringInputs": {"value": [NO_CHANGE]}}}}}
+    reply = _run(session, event)
+    assert "nothing was saved" in reply["text"].lower() and "fill it in" in reply["text"]
+    assert session.scalars(select(DsrEntry)).all() == []
