@@ -192,7 +192,7 @@ def test_update_with_a_position_opens_the_same_form(session):
 
 @pytestmark_db
 def test_update_for_a_task_not_on_the_list_is_refused(session):
-    assert "not on your list" in _run(session, _message("UPDATE 9999"))["text"]
+    assert "not one of your open tasks" in _run(session, _message("UPDATE 9999"))["text"]
 
 
 @pytestmark_db
@@ -257,3 +257,54 @@ def test_blank_task_reminder_is_skipped_when_openproject_fails():
 
     emp = Employee(name="X", email="x@example.com", openproject_user_id=OP_USER)
     assert asyncio.run(blank_tasks_for(None, Down(), _settings(), emp, TODAY)) == []
+
+
+class FakeWithUndated(FakeOpenProject):
+    """Adds #3102, open and assigned but with no dates, so it is not on the TASKS list."""
+
+    async def get_open_work_packages(self, statuses, project_ids=None, assignee_id=None):
+        listed = await super().get_open_work_packages(statuses, project_ids, assignee_id)
+        return listed + [WorkPackage(id=3102, subject="Undated", status_name="New", status_id=7,
+                                     status_is_closed=False, assignee_id=OP_USER,
+                                     start_date=None, due_date=None)]
+
+    async def get_work_package(self, wp_id, statuses=None):
+        if wp_id == 3102:
+            return WorkPackageDetail(id=3102, assignee_id=OP_USER, status_is_closed=False, status_id=7,
+                                     lock_version=1, can_update=True, start_date=None, due_date=None)
+        return await super().get_work_package(wp_id, statuses)
+
+
+@pytestmark_db
+def test_update_by_id_works_for_an_open_task_with_no_dates(session):
+    op = FakeWithUndated()
+    asyncio.run(handle_chat_event(_message("UPDATE 3102 1.5 diagram"), session=session, op_client=op,
+                                  settings=_settings(), now=NOW))
+    entry = session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 3102))
+    assert entry is not None and entry.hours_spent == 1.5
+    card = asyncio.run(handle_chat_event(_message("UPDATE 3102"), session=session, op_client=op,
+                                         settings=_settings(), now=NOW))
+    assert card["cardsV2"][0]["card"]["header"]["title"] == "Update task #3102"
+
+
+class FakeReassigned(FakeOpenProject):
+    """#2481 was reassigned to someone else after it was saved today."""
+
+    async def get_work_package(self, wp_id, statuses=None):
+        detail = await super().get_work_package(wp_id, statuses)
+        if wp_id == 2481:
+            return WorkPackageDetail(id=2481, assignee_id=OP_USER + 1, status_is_closed=False, status_id=7,
+                                     lock_version=1, can_update=True,
+                                     start_date=date(2026, 11, 20), due_date=date(2026, 11, 28))
+        return detail
+
+
+@pytestmark_db
+def test_an_unchanged_saved_row_does_not_block_new_rows(session):
+    _run(session, _save(2481, "1", "login checked"))
+    both = _save(2232, "2", "export fixed")
+    both["common"]["formInputs"].update(_save(2481, "1", "login checked")["common"]["formInputs"])
+    reply = asyncio.run(handle_chat_event(both, session=session, op_client=FakeReassigned(),
+                                          settings=_settings(), now=NOW))
+    assert "1 task(s) recorded" in reply["text"]
+    assert session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2232)).hours_spent == 2

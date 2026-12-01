@@ -46,7 +46,12 @@ from daily_task_bot.domain.task_window import (
     window_group,
 )
 from daily_task_bot.services.dsr_preview import PreviewLine, build_preview_text
-from daily_task_bot.services.dsr_updates import TaskChange, apply_form_rows, apply_task_change
+from daily_task_bot.services.dsr_updates import (
+    TaskChange,
+    apply_form_rows,
+    apply_task_change,
+    changed_rows,
+)
 from daily_task_bot.services.openproject_time_sync import push_status_now
 from daily_task_bot.services.project_catalog import CATALOG, descendants, find_by_id, find_by_name
 from daily_task_bot.services.routing_sync import load_routes, roles_by_project
@@ -431,13 +436,14 @@ async def _handle_space_rules(event: dict[str, Any], *, session: Session, settin
     return {}  # other messages in a space get no reply
 
 
-def _task_by_number(tasks: list[CardTask], number: int) -> CardTask | None:
-    """A task by its OpenProject ID, or else by its position in the TASKS list."""
-    for task in tasks:
+def _task_by_number(overview: TaskOverview, number: int) -> CardTask | None:
+    """A task by its OpenProject ID (any open task of the person, also one with no dates), or else by
+    its position in the TASKS list."""
+    for task in [*overview.listed, *overview.all_open]:
         if task.work_package_id == number:
             return task
-    if 1 <= number <= len(tasks):
-        return tasks[number - 1]
+    if 1 <= number <= len(overview.listed):
+        return overview.listed[number - 1]
     return None
 
 
@@ -609,8 +615,9 @@ async def handle_chat_event(
     if kind == "MESSAGE":
         text = message_text(event)
         command = parse_command(text)
-        if command.error and interpreter is not None and settings.free_text_updates \
-                and command.name in ("HELP", "ERROR") and is_private_chat(event)                 and text.split()[0].upper() not in SPACE_COMMANDS:
+        if (command.error and interpreter is not None and settings.free_text_updates
+                and command.name in ("HELP", "ERROR") and is_private_chat(event)
+                and text.split()[0].upper() not in SPACE_COMMANDS):
             reply = await _free_text_reply(text, interpreter, op_client, settings, employee, today)
             if reply is not None:
                 return reply
@@ -626,11 +633,11 @@ async def handle_chat_event(
             overview = await task_overview(op_client, employee, settings, today)
             return _text(tasks_text(overview.listed, today, settings.task_window_days, overview.missing_dates,
                                     settings.openproject_base_url))
-        tasks = await open_tasks_for(op_client, employee, settings, today)
+        overview = await task_overview(op_client, employee, settings, today)
         if command.name == "UPDATE_FORM":
-            chosen = _task_by_number(tasks, command.args["task"])
+            chosen = _task_by_number(overview, command.args["task"])
             if chosen is None:
-                return _text("That task is not on your list. Type TASKS to see the numbers.")
+                return _text("That task is not one of your open tasks. Type TASKS to see the numbers.")
             return build_task_form_card(
                 employee_name=employee.name, dsr_date=today, task=chosen,
                 status_choices=await status_choices_for(op_client, settings),
@@ -638,9 +645,9 @@ async def handle_chat_event(
                 openproject_url=settings.openproject_base_url,
             )
         if command.name in ("UPDATE", "STATUS"):
-            chosen = _task_by_number(tasks, command.args["task"])
+            chosen = _task_by_number(overview, command.args["task"])
             if chosen is None:
-                return _text("That task is not on your list. Type TASKS to see the numbers.")
+                return _text("That task is not one of your open tasks. Type TASKS to see the numbers.")
             wp_id = chosen.work_package_id
             if command.name == "UPDATE":
                 change = TaskChange(wp_id, hours=command.args["hours"], work_done=command.args["work"])
@@ -663,15 +670,18 @@ async def handle_chat_event(
             return _text("Please fix these and submit again: " + "; ".join(parsed.errors))
         if not parsed.entries:
             return _text("The form is empty, so nothing was saved. Please fill it in: enter the hours and "
-                         "work done for each task you worked on, then press Submit DSR. "
+                         "work done for each task you worked on, then submit it. "
                          "Type DSR to open the form again.")
-        problems = await _validate_tasks(op_client, employee, [e.work_package_id for e in parsed.entries], today,
+        changes = changed_rows(session, employee, today, [
+            TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done,
+                       status_id=e.new_status_id, remaining_work=e.remaining_work)
+            for e in parsed.entries])
+        # Only rows that change are checked: a row saved earlier today and left as it was must not
+        # block the new rows, even if that task was closed or reassigned since.
+        problems = await _validate_tasks(op_client, employee, [c.work_package_id for c in changes], today,
                                         TaskRules.from_settings(settings))
         if problems:
             return _text("Nothing was recorded. " + "; ".join(problems))
-        changes = [TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done,
-                              status_id=e.new_status_id, remaining_work=e.remaining_work)
-                   for e in parsed.entries]
         saved, problems = apply_form_rows(
             session, employee=employee, today=today, changes=changes,
             allowed_status_ids=frozenset(settings.dsr_status_choices),

@@ -180,6 +180,15 @@ def apply_form_rows(
     return saved, problems
 
 
+def changed_rows(session: Session, employee: Employee, today: date,
+                 changes: Sequence[TaskChange]) -> list[TaskChange]:
+    """The form rows that differ from what is saved for today (new tasks included)."""
+    submission = _todays_submission(session, employee, today)
+    current = {e.work_package_id: e for e in submission.entries} if submission else {}
+    return [c for c in changes
+            if c.work_package_id not in current or not _unchanged(current[c.work_package_id], c)]
+
+
 def _unchanged(entry: DsrEntry, change: TaskChange) -> bool:
     """True when the form row asks for nothing new. Blank remaining work and 'No change' mean keep."""
     return ((change.hours is None or change.hours == entry.hours_spent)
