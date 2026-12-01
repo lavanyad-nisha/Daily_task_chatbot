@@ -29,6 +29,7 @@ from daily_task_bot.domain.chat_cards import (
     CardTask,
     StatusChoice,
     build_dsr_card,
+    build_task_form_card,
     build_update_card,
     due_label,
     parse_dsr_form,
@@ -419,6 +420,16 @@ async def _handle_space_rules(event: dict[str, Any], *, session: Session, settin
     return {}  # other messages in a space get no reply
 
 
+def _task_by_number(tasks: list[CardTask], number: int) -> CardTask | None:
+    """A task by its OpenProject ID, or else by its position in the TASKS list."""
+    for task in tasks:
+        if task.work_package_id == number:
+            return task
+    if 1 <= number <= len(tasks):
+        return tasks[number - 1]
+    return None
+
+
 def _matches(projects: list[Any], query: str) -> list[Any]:
     """Exact-name matches, or the single project with that ID when the query is a number."""
     if query.strip().isdigit():
@@ -605,11 +616,21 @@ async def handle_chat_event(
             return _text(tasks_text(overview.listed, today, settings.task_window_days, overview.missing_dates,
                                     settings.openproject_base_url))
         tasks = await open_tasks_for(op_client, employee, settings, today)
+        if command.name == "UPDATE_FORM":
+            chosen = _task_by_number(tasks, command.args["task"])
+            if chosen is None:
+                return _text("That task is not on your list. Type TASKS to see the numbers.")
+            return build_task_form_card(
+                employee_name=employee.name, dsr_date=today, task=chosen,
+                status_choices=await status_choices_for(op_client, settings),
+                saved=prefill_for(session, employee, today).get(chosen.work_package_id),
+                openproject_url=settings.openproject_base_url,
+            )
         if command.name in ("UPDATE", "STATUS"):
-            number = command.args["task"]
-            if number > len(tasks):
-                return _text("That task number is not on your list. Type TASKS to see the numbers.")
-            wp_id = tasks[number - 1].work_package_id
+            chosen = _task_by_number(tasks, command.args["task"])
+            if chosen is None:
+                return _text("That task is not on your list. Type TASKS to see the numbers.")
+            wp_id = chosen.work_package_id
             if command.name == "UPDATE":
                 change = TaskChange(wp_id, hours=command.args["hours"], work_done=command.args["work"])
             else:

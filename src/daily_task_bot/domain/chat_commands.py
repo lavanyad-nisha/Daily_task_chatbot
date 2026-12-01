@@ -54,6 +54,12 @@ def parse_command(text: str) -> Command:
             return Command("ERROR", error=f"Use: {word} [name or ID]")
         return Command(word, {"query": query, "refresh": refresh})
 
+    if word == "UPDATE" and len(parts) == 2:  # UPDATE [task] alone opens the form for that task
+        number = _task_number(parts[1])
+        if number is None:
+            return Command("ERROR", error="The task number must be a whole number from TASKS.")
+        return Command("UPDATE_FORM", {"task": number})
+
     if word == "UPDATE":
         if len(parts) < 4:
             return Command("ERROR", error="Use: UPDATE [task] [hours] [work done]")

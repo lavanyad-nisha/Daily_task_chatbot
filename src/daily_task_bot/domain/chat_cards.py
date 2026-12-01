@@ -99,6 +99,7 @@ def _text(value: str) -> dict[str, Any]:
 COLOR_NOTE = "#718096"      # grey
 COLOR_OVERDUE = "#C05621"   # muted orange
 COLOR_SOON = "#3182CE"      # muted blue
+COLOR_GREETING = "#2D3748"  # dark slate
 
 
 def _styled(text: str, color: str | None = None, bold: bool = False) -> str:
@@ -312,3 +313,42 @@ def parse_update_form(form_inputs: dict[str, Any], wp: int, allowed_status_ids: 
         else:
             result.status_id = int(raw_status)
     return result
+
+
+def build_task_form_card(
+    *, employee_name: str, dsr_date: date, task: CardTask, status_choices: list[StatusChoice],
+    saved: dict[str, str | None] | None = None, openproject_url: str | None = None,
+) -> dict[str, Any]:
+    """A form for one task, opened by UPDATE [task]. Save submits it into today's DSR, like the DSR form.
+
+    Boxes are pre-filled with what is already saved for the task. A blank box keeps the saved value.
+    """
+    saved = saved or {}
+    wp = task.work_package_id
+    saved_status = saved.get("status")
+    choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
+        {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
+        for c in status_choices
+    ]
+    widgets: list[dict[str, Any]] = [
+        _styled_text(f"Hi {employee_name}, update this task for {dsr_date.isoformat()}. "
+                     "Leave a box blank to keep what is already saved.", COLOR_GREETING),
+        {"decoratedText": {"topLabel": f"#{wp}",
+                           "text": _styled(task.subject, bold=True) + " " + _styled(f"({task.status_name})",
+                                                                                    COLOR_NOTE)}},
+        {"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE", saved.get("hours"))},
+        {"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE", saved.get("work"))},
+        {"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE", saved.get("remaining"))},
+        {"selectionInput": {"name": status_field(wp), "label": "Status", "type": "DROPDOWN",
+                            "items": choice_items}},
+        {"buttonList": {"buttons": [{
+            "text": "Save",
+            "onClick": {"action": {"function": SUBMIT_FUNCTION,
+                                   "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()}]}},
+        }]}},
+    ]
+    return {"cardsV2": [{"cardId": f"task-form-{wp}", "card": {
+        "header": {"title": f"Update task #{wp}",
+                   "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
+        "sections": [{"widgets": widgets}],
+    }}]}

@@ -1,0 +1,210 @@
+"""UPDATE <task> opens a form for that one task. UPDATE and STATUS accept the OpenProject ID or the list number.
+
+Rolled-back DB; fake OpenProject. Offline checks for parsing and the card come first.
+"""
+
+import argparse
+import asyncio
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from daily_task_bot.clients.openproject import Status, WorkPackageDetail
+from daily_task_bot.config import Settings, get_settings
+from daily_task_bot.db.engine import assert_test_database, make_engine
+from daily_task_bot.db.models import DsrEntry, Employee
+from daily_task_bot.domain.chat_cards import (
+    NO_CHANGE,
+    SUBMIT_FUNCTION,
+    CardTask,
+    StatusChoice,
+    build_task_form_card,
+    hours_field,
+    remaining_field,
+    status_field,
+    work_field,
+)
+from daily_task_bot.domain.chat_commands import parse_command
+from daily_task_bot.domain.models import WorkPackage
+from daily_task_bot.services.chat_events import handle_chat_event
+
+ROOT = Path(__file__).resolve().parent.parent
+TZ = ZoneInfo("Asia/Kolkata")
+NOW = datetime(2026, 11, 23, 10, 0, tzinfo=TZ)
+TODAY = date(2026, 11, 23)
+OP_USER = 42
+CHAT_USER = "users/700099"
+TASK_IDS = (2481, 2232)  # 2232 sorts first by ID, so "UPDATE 1" means #2232
+
+
+# ---- parsing (pure) ------------------------------------------------------------------------
+
+def test_update_with_only_a_task_opens_the_form():
+    cmd = parse_command("UPDATE 2232")
+    assert cmd.name == "UPDATE_FORM" and cmd.args == {"task": 2232}
+
+
+def test_update_with_a_position_also_opens_the_form():
+    assert parse_command("UPDATE 1").name == "UPDATE_FORM"
+
+
+def test_update_with_hours_and_work_still_saves_directly():
+    cmd = parse_command("UPDATE 2232 2 done")
+    assert cmd.name == "UPDATE" and cmd.args["task"] == 2232 and cmd.args["hours"] == 2
+
+
+def test_update_with_a_non_number_task_is_refused():
+    assert parse_command("UPDATE abc").error == "The task number must be a whole number from TASKS."
+
+
+# ---- the form card (pure) -------------------------------------------------------------------
+
+def _inputs(card):
+    widgets = [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    return {w["textInput"]["name"]: w["textInput"] for w in widgets if "textInput" in w}, widgets
+
+
+def test_task_form_has_the_four_boxes_for_that_task_only():
+    task = CardTask(2232, "Export fix", "In progress")
+    card = build_task_form_card(employee_name="Asha", dsr_date=TODAY, task=task,
+                                status_choices=[StatusChoice(7, "In progress")])
+    boxes, widgets = _inputs(card)
+    assert set(boxes) == {hours_field(2232), work_field(2232), remaining_field(2232)}
+    assert any(w.get("selectionInput", {}).get("name") == status_field(2232) for w in widgets)
+    save = widgets[-1]["buttonList"]["buttons"][0]["onClick"]["action"]
+    assert save["function"] == SUBMIT_FUNCTION
+    assert save["parameters"] == [{"key": "dsr_date", "value": "2026-11-23"}]
+
+
+def test_task_form_is_prefilled_with_what_is_saved():
+    task = CardTask(2232, "Export fix", "In progress")
+    card = build_task_form_card(employee_name="Asha", dsr_date=TODAY, task=task,
+                                status_choices=[StatusChoice(10, "Tested")],
+                                saved={"hours": "2", "work": "done", "remaining": None, "status": "10"})
+    boxes, widgets = _inputs(card)
+    assert boxes[hours_field(2232)]["value"] == "2"
+    assert boxes[work_field(2232)]["value"] == "done"
+    assert "value" not in boxes[remaining_field(2232)]
+    status = next(w["selectionInput"] for w in widgets if "selectionInput" in w)
+    assert next(i["value"] for i in status["items"] if i["selected"]) == "10"
+    assert NO_CHANGE != "10"
+
+
+# ---- database behaviour (rolled back) ------------------------------------------------------
+
+class FakeOpenProject:
+    def __init__(self):
+        self.statuses = {7: Status(7, "In progress", False), 10: Status(10, "Tested", False)}
+
+    async def get_statuses(self):
+        return self.statuses
+
+    async def get_open_work_packages(self, statuses, project_ids=None, assignee_id=None):
+        return [WorkPackage(id=w, subject=f"Task {w}", status_name="In progress", status_id=7,
+                            status_is_closed=False, assignee_id=OP_USER,
+                            start_date=date(2026, 11, 20), due_date=date(2026, 11, 28)) for w in TASK_IDS]
+
+    async def get_work_package(self, wp_id, statuses=None):
+        if wp_id not in TASK_IDS:
+            return None
+        return WorkPackageDetail(id=wp_id, assignee_id=OP_USER, status_is_closed=False, status_id=7,
+                                 lock_version=1, can_update=True,
+                                 start_date=date(2026, 11, 20), due_date=date(2026, 11, 28))
+
+
+def _settings():
+    return Settings(_env_file=None, pilot_chat_user_ids=[CHAT_USER], dsr_status_choices=[7, 10],
+                    timezone="Asia/Kolkata")
+
+
+def _message(text):
+    return {"type": "MESSAGE", "user": {"name": CHAT_USER},
+            "space": {"name": "spaces/DM", "type": "DM", "spaceType": "DIRECT_MESSAGE"},
+            "message": {"text": text}}
+
+
+def _save(wp, hours, work):
+    return {"type": "CARD_CLICKED", "user": {"name": CHAT_USER},
+            "space": {"name": "spaces/DM", "type": "DM", "spaceType": "DIRECT_MESSAGE"},
+            "common": {"invokedFunction": SUBMIT_FUNCTION, "parameters": {"dsr_date": TODAY.isoformat()},
+                       "formInputs": {hours_field(wp): {"stringInputs": {"value": [hours]}},
+                                      work_field(wp): {"stringInputs": {"value": [work]}},
+                                      remaining_field(wp): {"stringInputs": {"value": [""]}},
+                                      status_field(wp): {"stringInputs": {"value": [NO_CHANGE]}}}}}
+
+
+def _run(session, event):
+    return asyncio.run(handle_chat_event(event, session=session, op_client=FakeOpenProject(),
+                                         settings=_settings(), now=NOW))
+
+
+_test_url = get_settings().test_database_url
+TEST_URL = _test_url.get_secret_value() if _test_url else None
+pytestmark_db = pytest.mark.skipif(not TEST_URL, reason="DTB_TEST_DATABASE_URL not set")
+
+
+@pytest.fixture(scope="module")
+def engine():
+    if not TEST_URL:
+        pytest.skip("DTB_TEST_DATABASE_URL not set")
+    assert_test_database(TEST_URL)
+    eng = make_engine(TEST_URL)
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.cmd_opts = argparse.Namespace(x=[f"url={TEST_URL}"])
+    command.upgrade(cfg, "head")
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def session(engine):
+    connection = engine.connect()
+    transaction = connection.begin()
+    s = Session(bind=connection, expire_on_commit=False)
+    s.add(Employee(name="Form Test", email=f"update-form-{datetime.now(TZ).timestamp()}@example.com",
+                   openproject_user_id=OP_USER, chat_user_id=CHAT_USER, is_active=True))
+    s.flush()
+    yield s
+    s.close()
+    transaction.rollback()
+    connection.close()
+
+
+@pytestmark_db
+def test_update_with_an_id_opens_that_tasks_form(session):
+    card = _run(session, _message("UPDATE 2232"))
+    boxes, _ = _inputs(card)
+    assert hours_field(2232) in boxes and hours_field(2481) not in boxes
+    assert card["cardsV2"][0]["card"]["header"]["title"] == "Update task #2232"
+
+
+@pytestmark_db
+def test_update_with_a_position_opens_the_same_form(session):
+    card = _run(session, _message("UPDATE 1"))
+    assert card["cardsV2"][0]["card"]["header"]["title"] == "Update task #2232"
+
+
+@pytestmark_db
+def test_update_for_a_task_not_on_the_list_is_refused(session):
+    assert "not on your list" in _run(session, _message("UPDATE 9999"))["text"]
+
+
+@pytestmark_db
+def test_saving_the_form_records_that_task(session):
+    reply = _run(session, _save(2232, "2", "export fixed"))
+    assert "1 task(s) recorded" in reply["text"]
+    entry = session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2232))
+    assert entry.hours_spent == 2 and entry.work_done == "export fixed"
+
+
+@pytestmark_db
+def test_update_with_an_id_saves_directly(session):
+    _run(session, _message("UPDATE 2481 1.5 login checked"))
+    entry = session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2481))
+    assert entry.hours_spent == 1.5
