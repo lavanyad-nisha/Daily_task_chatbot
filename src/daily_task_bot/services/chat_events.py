@@ -222,6 +222,14 @@ def _fmt_hours(hours: Decimal) -> str:
     return format(hours.normalize(), "f")
 
 
+async def blank_tasks_for(session: Session, op_client: Any, settings: Settings, employee: Employee,
+                          today: date) -> list[CardTask]:
+    """Tasks on today's form that have nothing saved for today yet."""
+    overview = await task_overview(op_client, employee, settings, today)
+    saved_ids = set(prefill_for(session, employee, today))
+    return [t for t in overview.listed if t.work_package_id not in saved_ids]
+
+
 def prefill_for(session: Session, employee: Employee, today: date) -> dict[int, dict[str, str | None]]:
     """Today's saved entries by task, so the DSR form opens with them already filled in."""
     submission = session.scalar(select(DsrSubmission).where(
@@ -682,6 +690,10 @@ async def handle_chat_event(
                                                     wp_id, now or datetime.now())
                     if pushed:
                         reply += f"\n{pushed}"
+        blank = await blank_tasks_for(session, op_client, settings, employee, today)
+        if blank:
+            listed = ", ".join(f"#{t.work_package_id} {t.subject}" for t in blank)
+            reply += f"\nNot filled in yet: {listed}. Type DSR to fill them in."
         return _text(reply)
 
     return _text("Sorry, I did not understand that.")

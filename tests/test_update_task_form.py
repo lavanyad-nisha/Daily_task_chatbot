@@ -222,3 +222,17 @@ def test_empty_dsr_form_is_not_saved_and_asks_to_fill_it_in(session):
     reply = _run(session, event)
     assert "nothing was saved" in reply["text"].lower() and "fill it in" in reply["text"]
     assert session.scalars(select(DsrEntry)).all() == []
+
+
+@pytestmark_db
+def test_submit_lists_the_tasks_left_blank(session):
+    reply = _run(session, _save(2232, "2", "export fixed"))
+    assert "Not filled in yet: #2481 Task 2481" in reply["text"]
+    assert "#2232 Task 2232" not in reply["text"].split("Not filled in yet")[-1]
+
+
+@pytestmark_db
+def test_submit_with_every_task_filled_lists_none(session):
+    _run(session, _save(2232, "2", "export fixed"))
+    reply = _run(session, _save(2481, "1", "login checked"))
+    assert "Not filled in yet" not in reply["text"]
