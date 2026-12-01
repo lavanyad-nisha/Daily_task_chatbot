@@ -160,20 +160,23 @@ async def open_tasks_for(op_client: Any, employee: Employee, settings: Settings,
     return (await task_overview(op_client, employee, settings, today)).listed
 
 
-MISSING_DATES_SHOWN = 10  # keep the note short; the rest are counted
 
 
-def missing_dates_note(tasks: list[CardTask]) -> str | None:
-    """A note naming the person's open tasks that have no start or due date. None when there are none."""
+def missing_dates_note(tasks: list[CardTask], openproject_url: str | None = None) -> str | None:
+    """A note naming every open task with no start or due date. None when there are none.
+
+    Each task ends with its OpenProject address. Chat turns a plain web address into a link.
+    """
     if not tasks:
         return None
     count = len(tasks)
     noun = "task has" if count == 1 else "tasks have"
     lines = [(f"Missing dates: {count} of your open {noun} no start or due date in OpenProject, so "
               f"{'it is' if count == 1 else 'they are'} not listed. Please add both dates in OpenProject:")]
-    lines += [f"- #{t.work_package_id} {t.subject} ({t.status_name})" for t in tasks[:MISSING_DATES_SHOWN]]
-    if count > MISSING_DATES_SHOWN:
-        lines.append(f"...and {count - MISSING_DATES_SHOWN} more.")
+    base = openproject_url.rstrip("/") if openproject_url else None
+    for t in tasks:
+        link = f" {base}/work_packages/{t.work_package_id}" if base else ""
+        lines.append(f"- #{t.work_package_id} {t.subject} ({t.status_name}){link}")
     return "\n".join(lines)
 
 
@@ -182,10 +185,10 @@ def _day(value: date) -> str:
 
 
 def tasks_text(tasks: list[CardTask], today: date, window_days: int,
-               missing_dates: list[CardTask] | None = None) -> str:
+               missing_dates: list[CardTask] | None = None, openproject_url: str | None = None) -> str:
     """The TASKS reply: an Overdue section, then a Due soon section, numbered straight through,
     then a note naming open tasks that are not listed because they have no start or due date."""
-    note = missing_dates_note(missing_dates or [])
+    note = missing_dates_note(missing_dates or [], openproject_url)
     body = _listed_text(tasks, today, window_days)
     return f"{body}\n\n{note}" if note else body
 
@@ -249,6 +252,7 @@ async def dsr_card_for(session: Session, op_client: Any, settings: Settings, emp
         window_days=settings.task_window_days,
         missing_dates=overview.missing_dates,
         prefill=prefill_for(session, employee, today),
+        openproject_url=settings.openproject_base_url,
     )
 
 
@@ -598,7 +602,8 @@ async def handle_chat_event(
             return _text(await preview_text_for(session, op_client, employee, today))
         if command.name == "TASKS":
             overview = await task_overview(op_client, employee, settings, today)
-            return _text(tasks_text(overview.listed, today, settings.task_window_days, overview.missing_dates))
+            return _text(tasks_text(overview.listed, today, settings.task_window_days, overview.missing_dates,
+                                    settings.openproject_base_url))
         tasks = await open_tasks_for(op_client, employee, settings, today)
         if command.name in ("UPDATE", "STATUS"):
             number = command.args["task"]

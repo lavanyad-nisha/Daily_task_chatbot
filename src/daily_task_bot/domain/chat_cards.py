@@ -45,7 +45,6 @@ class CardTask:
 
 
 OVERDUE_HEADER = "Overdue"
-MISSING_DATES_IDS_SHOWN = 15
 
 
 def due_label(day: date | None) -> str:
@@ -81,6 +80,16 @@ class StatusChoice:
     name: str
 
 
+def _task_link(task: "CardTask", openproject_url: str | None) -> str:
+    """One missing-dates row: the task number (a link to OpenProject when its address is known), then its name."""
+    label = f"<b>#{task.work_package_id}</b>"
+    if openproject_url:
+        href = html.escape(f"{openproject_url.rstrip('/')}/work_packages/{task.work_package_id}", quote=True)
+        label = f'<a href="{href}">{label}</a>'
+    status = f'<font color="{COLOR_NOTE}">({_styled(task.status_name)})</font>'
+    return f"{label} {_styled(task.subject)} {status}"
+
+
 def _text(value: str) -> dict[str, Any]:
     return {"textParagraph": {"text": value}}
 
@@ -110,6 +119,7 @@ def build_dsr_card(
     *, employee_name: str, dsr_date: date, tasks: list[CardTask], status_choices: list[StatusChoice],
     window_days: int = 7, missing_dates: list[CardTask] | None = None,
     prefill: dict[int, dict[str, str | None]] | None = None,
+    openproject_url: str | None = None,
 ) -> dict[str, Any]:
     """A cardsV2 message asking for today's DSR. Returns the message body.
 
@@ -122,14 +132,13 @@ def build_dsr_card(
     if not tasks:
         intro.append(_text(f"You have no overdue tasks and none due in the next {window_days} days."))
     if missing_dates:
-        ids = ", ".join(f"#{t.work_package_id}" for t in missing_dates[:MISSING_DATES_IDS_SHOWN])
-        more = f" and {len(missing_dates) - MISSING_DATES_IDS_SHOWN} more" \
-            if len(missing_dates) > MISSING_DATES_IDS_SHOWN else ""
         count = len(missing_dates)
+        rows = [_task_link(t, openproject_url) for t in missing_dates]  # every task, none hidden
         intro.append(_text(
             f"Missing dates: {count} of your open {'task has' if count == 1 else 'tasks have'} no start or due "
-            f"date, so {'it is' if count == 1 else 'they are'} not on this form ({ids}{more}). "
-            "Please add both dates in OpenProject. Type TASKS to see their names."))
+            f"date, so {'it is' if count == 1 else 'they are'} not on this form. "
+            "Please add both dates in OpenProject. Tap a number to open the task:<br>"
+            + "<br>".join(rows)))
     sections: list[dict[str, Any]] = [{"widgets": intro}]
     prefill = prefill or {}
     for header, group in task_sections(tasks, due_soon_header(window_days)):

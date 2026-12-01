@@ -145,8 +145,9 @@ def test_card_names_tasks_missing_dates_by_id():
     texts = [w["textParagraph"]["text"] for w in _widgets(card) if "textParagraph" in w]
     note = next(t for t in texts if t.startswith("Missing dates"))
     assert "17 of your open tasks have no start or due date" in note
-    assert "#15 and 2 more" in note and "#16" not in note
-    assert "Type TASKS to see their names." in note
+    assert all(f"#{i}</b>" in note for i in range(1, 18))  # every task is listed, none hidden
+    assert "more" not in note
+    assert "Tap a number to open the task" in note
 
 
 def test_card_has_no_missing_dates_note_when_there_are_none():
@@ -173,3 +174,17 @@ def test_the_greeting_keeps_chat_s_own_text_colour():
     card = build_dsr_card(employee_name="Asha", dsr_date=date(2026, 11, 30), tasks=[], status_choices=[])
     greeting = card["cardsV2"][0]["card"]["sections"][0]["widgets"][0]["textParagraph"]["text"]
     assert greeting.startswith("Hi Asha") and "<font" not in greeting
+
+
+def test_missing_dates_numbers_link_to_the_openproject_task_page():
+    from datetime import date as _date
+
+    from daily_task_bot.domain.chat_cards import CardTask, build_dsr_card
+
+    card = build_dsr_card(employee_name="Asha", dsr_date=_date(2026, 11, 23), status_choices=[],
+                          tasks=[], missing_dates=[CardTask(2481, "Login <b>check</b>", "New")],
+                          openproject_url="https://openproject.example.org/")
+    note = next(w["textParagraph"]["text"] for w in _widgets(card)
+                if w.get("textParagraph", {}).get("text", "").startswith("Missing dates"))
+    assert '<a href="https://openproject.example.org/work_packages/2481"><b>#2481</b></a>' in note
+    assert "Login &lt;b&gt;check&lt;/b&gt;" in note  # the subject is escaped
