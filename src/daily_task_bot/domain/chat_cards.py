@@ -99,7 +99,6 @@ def _text(value: str) -> dict[str, Any]:
 COLOR_NOTE = "#718096"      # grey
 COLOR_OVERDUE = "#C05621"   # muted orange
 COLOR_SOON = "#3182CE"      # muted blue
-COLOR_GREETING = "#2D3748"  # dark slate
 
 
 def _styled(text: str, color: str | None = None, bold: bool = False) -> str:
@@ -332,10 +331,12 @@ def build_task_form_card(
     ]
     widgets: list[dict[str, Any]] = [
         _styled_text(f"Hi {employee_name}, update this task for {dsr_date.isoformat()}. "
-                     "Leave a box blank to keep what is already saved.", COLOR_GREETING),
+                     "Leave a box blank to keep what is already saved."),  # no colour: readable on both themes
         {"decoratedText": {"topLabel": f"#{wp}",
                            "text": _styled(task.subject, bold=True) + " " + _styled(f"({task.status_name})",
                                                                                     COLOR_NOTE)}},
+        *([_text('<a href="' + html.escape(f"{openproject_url.rstrip('/')}/work_packages/{wp}", quote=True)
+                 + '">Open in OpenProject</a>')] if openproject_url else []),
         {"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE", saved.get("hours"))},
         {"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE", saved.get("work"))},
         {"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE", saved.get("remaining"))},

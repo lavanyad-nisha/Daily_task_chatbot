@@ -60,7 +60,7 @@ def test_update_with_hours_and_work_still_saves_directly():
 
 
 def test_update_with_a_non_number_task_is_refused():
-    assert parse_command("UPDATE abc").error == "The task number must be a whole number from TASKS."
+    assert parse_command("UPDATE abc").error == "Use the task ID (for example 2232) or its number from TASKS."
 
 
 # ---- the form card (pure) -------------------------------------------------------------------
@@ -222,3 +222,38 @@ def test_empty_dsr_form_is_not_saved_and_asks_to_fill_it_in(session):
     reply = _run(session, event)
     assert "nothing was saved" in reply["text"].lower() and "fill it in" in reply["text"]
     assert session.scalars(select(DsrEntry)).all() == []
+
+
+@pytestmark_db
+def test_submit_lists_the_tasks_left_blank(session):
+    reply = _run(session, _save(2232, "2", "export fixed"))
+    assert "Not filled in yet: #2481 Task 2481" in reply["text"]
+    assert "#2232 Task 2232" not in reply["text"].split("Not filled in yet")[-1]
+
+
+@pytestmark_db
+def test_submit_with_every_task_filled_lists_none(session):
+    _run(session, _save(2232, "2", "export fixed"))
+    reply = _run(session, _save(2481, "1", "login checked"))
+    assert "Not filled in yet" not in reply["text"]
+
+
+def test_task_form_links_to_the_task_and_keeps_chat_s_own_greeting_colour():
+    task = CardTask(2232, "Export fix", "In progress")
+    card = build_task_form_card(employee_name="Asha", dsr_date=TODAY, task=task, status_choices=[],
+                                openproject_url="https://openproject.example.org/")
+    _, widgets = _inputs(card)
+    texts = [w["textParagraph"]["text"] for w in widgets if "textParagraph" in w]
+    assert texts[0].startswith("Hi Asha") and "<font" not in texts[0]
+    assert '<a href="https://openproject.example.org/work_packages/2232">Open in OpenProject</a>' in texts
+
+
+def test_blank_task_reminder_is_skipped_when_openproject_fails():
+    from daily_task_bot.services.chat_events import blank_tasks_for
+
+    class Down:
+        async def get_statuses(self):
+            raise RuntimeError("down")
+
+    emp = Employee(name="X", email="x@example.com", openproject_user_id=OP_USER)
+    assert asyncio.run(blank_tasks_for(None, Down(), _settings(), emp, TODAY)) == []
