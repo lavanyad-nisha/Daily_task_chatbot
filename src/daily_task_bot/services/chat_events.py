@@ -161,8 +161,6 @@ async def open_tasks_for(op_client: Any, employee: Employee, settings: Settings,
     return (await task_overview(op_client, employee, settings, today)).listed
 
 
-
-
 def missing_dates_note(tasks: list[CardTask], openproject_url: str | None = None) -> str | None:
     """A note naming every open task with no start or due date. None when there are none.
 
@@ -224,8 +222,13 @@ def _fmt_hours(hours: Decimal) -> str:
 
 async def blank_tasks_for(session: Session, op_client: Any, settings: Settings, employee: Employee,
                           today: date) -> list[CardTask]:
-    """Tasks on today's form that have nothing saved for today yet."""
-    overview = await task_overview(op_client, employee, settings, today)
+    """Tasks on today's form that have nothing saved for today yet. [] when OpenProject cannot be read:
+    the DSR is already saved, so this reminder must not turn the reply into an error."""
+    try:
+        overview = await task_overview(op_client, employee, settings, today)
+    except Exception as exc:  # reminder only
+        log.warning("blank-task reminder skipped: %s", type(exc).__name__)
+        return []
     saved_ids = set(prefill_for(session, employee, today))
     return [t for t in overview.listed if t.work_package_id not in saved_ids]
 

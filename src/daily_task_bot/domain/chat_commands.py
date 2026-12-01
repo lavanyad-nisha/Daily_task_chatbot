@@ -57,7 +57,7 @@ def parse_command(text: str) -> Command:
     if word == "UPDATE" and len(parts) == 2:  # UPDATE [task] alone opens the form for that task
         number = _task_number(parts[1])
         if number is None:
-            return Command("ERROR", error="The task number must be a whole number from TASKS.")
+            return Command("ERROR", error="Use the task ID (for example 2232) or its number from TASKS.")
         return Command("UPDATE_FORM", {"task": number})
 
     if word == "UPDATE":
