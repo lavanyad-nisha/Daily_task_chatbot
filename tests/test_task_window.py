@@ -219,13 +219,14 @@ def test_tasks_reply_ends_with_the_missing_dates_note():
                          "- #2 Old story (Test failed)")
 
 
-def test_missing_dates_note_shows_ten_and_counts_the_rest():
+def test_missing_dates_note_lists_every_task_with_its_link():
     from daily_task_bot.domain.chat_cards import CardTask
     from daily_task_bot.services.chat_events import missing_dates_note
-    note = missing_dates_note([CardTask(i, f"T{i}", "New") for i in range(1, 14)])
+    tasks = [CardTask(i, f"T{i}", "New") for i in range(1, 14)]
+    note = missing_dates_note(tasks, "https://openproject.example.org/")
     assert note.startswith("Missing dates: 13 of your open tasks have")
-    assert "- #10 T10 (New)" in note and "#11" not in note
-    assert note.endswith("...and 3 more.")
+    assert "- #13 T13 (New) https://openproject.example.org/work_packages/13" in note  # every task, with a link
+    assert "more" not in note
 
 
 def test_no_note_when_every_task_has_dates():
