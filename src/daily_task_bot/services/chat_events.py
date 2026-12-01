@@ -651,7 +651,9 @@ async def handle_chat_event(
         if parsed.errors:
             return _text("Please fix these and submit again: " + "; ".join(parsed.errors))
         if not parsed.entries:
-            return _text("No hours were entered, so nothing was recorded.")
+            return _text("The form is empty, so nothing was saved. Please fill it in: enter the hours and "
+                         "work done for each task you worked on, then press Submit DSR. "
+                         "Type DSR to open the form again.")
         problems = await _validate_tasks(op_client, employee, [e.work_package_id for e in parsed.entries], today,
                                         TaskRules.from_settings(settings))
         if problems:

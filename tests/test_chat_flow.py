@@ -197,7 +197,7 @@ def test_submission_for_another_day_is_refused(session):
 def test_blank_hours_submission_records_nothing(session):
     emp = _employee(session)
     body = _handle(session, _submit_event({2481: ("", "", "")}))
-    assert "No hours" in body["text"]
+    assert "The form is empty" in body["text"] and "fill it in" in body["text"]
     assert session.scalar(select(DsrSubmission.id).where(DsrSubmission.employee_id == emp.id)) is None
 
 
