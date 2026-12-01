@@ -127,7 +127,6 @@ async def run_reminders_once(settings: Settings, session_factory: sessionmaker) 
         return {"status": "skipped", "reason": "Google Chat service account file is not configured"}
     if settings.openproject_api_key is None:
         return {"status": "skipped", "reason": "OpenProject is not configured"}
-    from datetime import UTC
     from daily_task_bot.clients.gchat import GChatClient
     from daily_task_bot.services.chat_reminders import run_reminder_cycle
 

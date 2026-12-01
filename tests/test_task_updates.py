@@ -187,7 +187,7 @@ def test_status_outside_the_approved_list_is_refused(session):
 
 def test_task_number_not_on_the_list_is_refused(session):
     _employee(session)
-    assert "not on your list" in _say(session, "UPDATE 9 1 Work")
+    assert "not one of your open tasks" in _say(session, "UPDATE 9 1 Work")
 
 
 def test_changes_are_refused_once_the_entry_has_been_sent(session):
