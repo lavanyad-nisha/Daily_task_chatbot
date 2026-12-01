@@ -55,6 +55,18 @@ async def _send_to(gchat: Any, chat_user_id: str, body: dict[str, Any] | str) ->
         await gchat.post_card(space, body)
 
 
+def morning_text_for(session: Session, settings: Settings, employee: Employee, today: date,
+                     statuses: dict, packages: list) -> str:
+    """The next-day plan for one employee. Reads only; shared by the 09:30 job and the simulator."""
+    previous_day, previous = load_previous_entries(session, employee.id, today)
+    mine = [w for w in packages
+            if w.assignee_id == employee.openproject_user_id and is_due_on(w, today, TaskRules.from_settings(settings))]
+    plan = build_next_day_plan(run_date=today, open_assignments=mine,
+                               previous_dsr_date=previous_day, previous_entries=previous,
+                               status_names={sid: st.name for sid, st in statuses.items()})
+    return render_next_day_plan(plan, employee.name)
+
+
 async def send_morning_plans(session_factory: sessionmaker, settings: Settings, op_client: Any,
                              gchat: Any, *, now: datetime) -> dict[str, int]:
     today = local_today(settings, now)
@@ -71,13 +83,8 @@ async def send_morning_plans(session_factory: sessionmaker, settings: Settings, 
                 counts["skipped"] += 1
                 continue
             try:
-                previous_day, previous = load_previous_entries(session, employee.id, today)
-                mine = [w for w in packages
-                        if w.assignee_id == employee.openproject_user_id and is_due_on(w, today, TaskRules.from_settings(settings))]
-                plan = build_next_day_plan(run_date=today, open_assignments=mine,
-                                           previous_dsr_date=previous_day, previous_entries=previous,
-                                           status_names={sid: st.name for sid, st in statuses.items()})
-                await _send_to(gchat, employee.chat_user_id, render_next_day_plan(plan, employee.name))
+                text = morning_text_for(session, settings, employee, today, statuses, packages)
+                await _send_to(gchat, employee.chat_user_id, text)
                 _mark(session, employee.id, "morning", today)
                 session.commit()
                 counts["sent"] += 1
