@@ -97,6 +97,7 @@ and NEW-then-seen cases.
 3. Bot checks the form (today's date, no field errors, at least one entry with hours).
 4. Bot re-reads each task from OpenProject. Any task that is missing, closed, or not assigned to
    the employee rejects the whole submission. Nothing is saved.
+- `UPDATE [task]` with only the task number opens a form for that one task, with boxes for hours, work done, remaining work and status. Save adds it to today's DSR. `UPDATE` and `STATUS` accept the OpenProject ID (for example 2232) or the task's number in TASKS.
 5. Today's DSR is one record per employee per day. Updates (`UPDATE`, `STATUS`, free text) and the DSR form all
    save into it. The form opens with today's saved updates already filled in. Submitting the form adds or changes
    the rows it contains; rows it leaves blank are kept. A row already sent to OpenProject or Jibble is reported,
