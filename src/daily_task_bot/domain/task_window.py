@@ -77,9 +77,9 @@ def is_missing_dates(wp: _Task, rules: TaskRules = DEFAULT_RULES) -> bool:
     return is_eligible(wp, rules) and (wp.start_date is None or wp.due_date is None)
 
 
-def is_due_on(wp: _Task, day: date, rules: TaskRules = DEFAULT_RULES) -> bool:
-    """Eligible and due on this day. Used for reminders only."""
-    return is_eligible(wp, rules) and wp.due_date == day
+def is_due_by(wp: _Task, day: date, rules: TaskRules = DEFAULT_RULES) -> bool:
+    """Eligible and due on or before this day (due today or overdue). Used for reminders."""
+    return is_eligible(wp, rules) and wp.due_date is not None and wp.due_date <= day
 
 
 def task_flag(wp: _Task, day: date) -> str | None:

@@ -8,7 +8,7 @@ from datetime import date
 
 from daily_task_bot.config import Settings
 from daily_task_bot.domain.models import Employee, WorkPackage
-from daily_task_bot.domain.task_window import COMPLETED_STATUS_IDS, is_due_on, is_eligible
+from daily_task_bot.domain.task_window import COMPLETED_STATUS_IDS, is_due_by, is_eligible
 from daily_task_bot.services.chat_events import _validate_tasks, open_tasks_for
 
 TODAY = date(2026, 11, 24)
@@ -42,28 +42,33 @@ def test_test_failed_and_on_hold_stay_eligible():
     assert is_eligible(wp(2, status_id=13))  # On hold
 
 
-# ---- reminders (due today only) -----------------------------------------------------------
+# ---- reminders (due today or overdue) -----------------------------------------------------
 
 def test_task_due_today_is_reminded():
-    assert is_due_on(wp(1, start=date(2026, 11, 20), due=TODAY), TODAY)
+    assert is_due_by(wp(1, start=date(2026, 11, 20), due=TODAY), TODAY)
 
 
-def test_task_due_on_another_day_is_not_reminded():
-    assert not is_due_on(wp(1, due=date(2026, 11, 30)), TODAY)  # later
-    assert not is_due_on(wp(2, due=date(2026, 11, 23)), TODAY)  # overdue
+def test_overdue_open_task_is_reminded():
+    assert is_due_by(wp(1, due=date(2026, 11, 23)), TODAY)
+    assert is_due_by(wp(2, due=date(2026, 11, 23), status_id=13), TODAY)  # On hold stays open
+
+
+def test_task_due_later_is_not_reminded():
+    assert not is_due_by(wp(1, due=date(2026, 11, 30)), TODAY)
 
 
 def test_task_without_due_date_is_not_reminded():
-    assert not is_due_on(wp(1, start=date(2026, 11, 20), due=None), TODAY)
+    assert not is_due_by(wp(1, start=date(2026, 11, 20), due=None), TODAY)
 
 
-def test_completed_task_due_today_is_not_reminded():
-    assert not is_due_on(wp(1, due=TODAY, closed=True), TODAY)
-    assert not is_due_on(wp(2, due=TODAY, status_id=10), TODAY)
+def test_completed_task_is_not_reminded():
+    assert not is_due_by(wp(1, due=TODAY, closed=True), TODAY)
+    assert not is_due_by(wp(2, due=TODAY, status_id=10), TODAY)
+    assert not is_due_by(wp(3, due=date(2026, 11, 23), status_id=16), TODAY)  # overdue but Resolved
 
 
 def test_start_date_alone_does_not_trigger_a_reminder():
-    assert not is_due_on(wp(1, start=TODAY, due=date(2026, 12, 1)), TODAY)
+    assert not is_due_by(wp(1, start=TODAY, due=date(2026, 12, 1)), TODAY)
 
 
 # ---- card and TASKS list ------------------------------------------------------------------

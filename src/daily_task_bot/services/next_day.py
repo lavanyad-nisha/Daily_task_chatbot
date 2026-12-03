@@ -102,7 +102,7 @@ def render_next_day_plan(plan: NextDayPlan, employee_name: str) -> str:
         lines.append("No confirmed DSR found for the previous day.")
     lines.append("")
     if not plan.items:
-        lines.append("No open assigned tasks.")
+        lines.append("No open tasks due today or overdue.")
     for item in plan.items:
         lines.append(f"- #{item.work_package_id} {item.subject} ({item.status_name})")
         if item.remaining_note:

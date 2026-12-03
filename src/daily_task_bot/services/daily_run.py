@@ -12,7 +12,7 @@ from daily_task_bot.domain.matcher import match_messages
 from daily_task_bot.domain.models import ChatMessage, Employee, LeaveWindow, WorkPackage
 from daily_task_bot.domain.rendering import render_summary
 from daily_task_bot.domain.summary import build_summary
-from daily_task_bot.domain.task_window import DEFAULT_RULES, TaskRules, is_eligible
+from daily_task_bot.domain.task_window import DEFAULT_RULES, TaskRules, is_due_by
 
 Outcome = Literal["dry_run", "sent", "failed", "skipped"]
 
@@ -78,8 +78,7 @@ async def run_daily_summary(
     by_assignee: dict[int, list[WorkPackage]] = {}
     for wp in work_packages:
         # Open tasks due today or overdue (same rule as the morning plan).
-        if (wp.assignee_id is not None and is_eligible(wp, task_rules)
-                and wp.due_date is not None and wp.due_date <= run_date):
+        if wp.assignee_id is not None and is_due_by(wp, run_date, task_rules):
             by_assignee.setdefault(wp.assignee_id, []).append(wp)
 
     chat_messages: list[ChatMessage] = []
