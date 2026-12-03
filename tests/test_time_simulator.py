@@ -183,3 +183,32 @@ def test_clock_records_nothing(session):
 @pytestmark_db
 def test_clock_without_a_time_shows_the_usage(session):
     assert "Use: CLOCK HH:MM" in _run(session, _message("CLOCK"))["text"]
+
+
+class CountingOpenProject(FakeOpenProject):
+    def __init__(self):
+        super().__init__()
+        self.assignee_ids = []
+
+    async def get_open_work_packages(self, statuses, project_ids=None, assignee_id=None):
+        self.assignee_ids.append(assignee_id)
+        return await super().get_open_work_packages(statuses, project_ids, assignee_id)
+
+
+@pytestmark_db
+def test_clock_reads_only_the_admin_s_tasks_and_says_live_sending_is_off(session):
+    op = CountingOpenProject()
+    reply = asyncio.run(handle_chat_event(_message("CLOCK 09:30"), session=session, op_client=op,
+                                          settings=_settings(), now=NOW))
+    assert op.assignee_ids and all(a == OP_USER for a in op.assignee_ids)
+    assert "live sending is off on this server" in reply["text"]
+
+
+@pytestmark_db
+def test_clock_uses_no_ai_for_the_summaries(session, monkeypatch):
+    from daily_task_bot.services import summarizer
+    monkeypatch.setattr(summarizer, "make_haiku_summarizer",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("AI must not be called")))
+    _run(session, _message("UPDATE 101 2 export fixed"))
+    text = _run(session, _message("CLOCK 20:30"), _settings(anthropic_api_key="test-key"))["text"]
+    assert "[20:30 project-space summaries]" in text
