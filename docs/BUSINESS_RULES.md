@@ -73,7 +73,7 @@ not listed because their start or due date is not set (up to 10 by name, then a 
 shows the same note with task IDs (up to 15). The bot does not send separate reminders for this.
 
 The earlier settings `DTB_SHOW_OVERDUE_TASKS` and `DTB_SHOW_UNDATED_TASKS` were removed. The morning
-plan lists open tasks due today or overdue. The daily summary (`daily_run.py`) still uses due-today only.
+plan and the daily summary (`daily_run.py`) list open tasks due today or overdue.
 
 Note: earlier the code deliberately ignored OpenProject dates as stale (`API_MAPPINGS.md`,
 `models.py`). Start and due dates are now used. Percentage done and estimates are still not used.
