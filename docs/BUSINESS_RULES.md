@@ -53,8 +53,9 @@ Tasks with no due date, or due after the window, are not listed. Start dates are
 come first, then due-soon tasks, each by due date and then ID; the numbers run straight through both
 sections. The DSR card shows the same two sections.
 
-**Due for a reminder (morning plan and daily summary).** A task is listed in the reminder only when it
-is eligible and its due date is today, in `Asia/Kolkata`. Start dates and other days are ignored.
+**Due for a reminder (morning plan and daily summary).** A task is listed in the morning plan only when it
+is eligible (open and not completed) and its due date is today or earlier, in `Asia/Kolkata`. Overdue open
+tasks stay listed until they are completed. Tasks due after today are not listed. Start dates are ignored.
 
 **Status and the next day.** The DSR status dropdown decides whether a task carries over:
 - **New, Confirmed, In progress, In testing, Test failed, On hold:** still open, so the task stays on the next day's list.
@@ -71,8 +72,8 @@ OpenProject.
 not listed because their start or due date is not set (up to 10 by name, then a count). The DSR card
 shows the same note with task IDs (up to 15). The bot does not send separate reminders for this.
 
-The earlier settings `DTB_SHOW_OVERDUE_TASKS` and `DTB_SHOW_UNDATED_TASKS` were removed. Reminders
-list only tasks due today.
+The earlier settings `DTB_SHOW_OVERDUE_TASKS` and `DTB_SHOW_UNDATED_TASKS` were removed. The morning
+plan lists open tasks due today or overdue. The daily summary (`daily_run.py`) still uses due-today only.
 
 Note: earlier the code deliberately ignored OpenProject dates as stale (`API_MAPPINGS.md`,
 `models.py`). Start and due dates are now used. Percentage done and estimates are still not used.
