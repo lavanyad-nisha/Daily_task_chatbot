@@ -88,6 +88,8 @@ def apply_task_change(
     now: datetime,
 ) -> str:
     """Apply one change. Returns the message to show the employee. The caller commits."""
+    if change.hours is not None and not Decimal("0") < change.hours <= MAX_HOURS:
+        return f"Nothing was saved: hours must be above 0 and at most {MAX_HOURS}."
     if change.status_id is not None and change.status_id not in allowed_status_ids:
         return "That status is not on the approved list. Use a status number from the approved choices."
 

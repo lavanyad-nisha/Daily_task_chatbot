@@ -308,3 +308,27 @@ def test_an_unchanged_saved_row_does_not_block_new_rows(session):
                                           settings=_settings(), now=NOW))
     assert "1 task(s) recorded" in reply["text"]
     assert session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2232)).hours_spent == 2
+
+
+def test_a_zero_hour_row_next_to_a_saved_row_is_skipped_not_a_crash(session):
+    # Reported on 3 Dec: a 0-hour row on a day that already had a DSR hit the database check.
+    _run(session, _save(2481, "1", "login checked"))
+    both = _save(2232, "0", "Not yet started")
+    both["common"]["formInputs"].update(_save(2481, "1", "login checked")["common"]["formInputs"])
+    reply = _run(session, both)
+    assert "Nothing changed" in reply["text"]
+    assert session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2232)) is None
+
+
+def test_the_save_step_refuses_hours_outside_the_range(session):
+    from decimal import Decimal
+
+    from daily_task_bot.services.dsr_updates import TaskChange, apply_task_change
+    _run(session, _save(2481, "1", "login checked"))
+    employee = session.scalar(select(Employee).where(Employee.chat_user_id == CHAT_USER))
+    for hours in (Decimal(0), Decimal(25)):
+        message = apply_task_change(session, employee=employee, today=TODAY,
+                                    change=TaskChange(2232, hours=hours, work_done="x"),
+                                    allowed_status_ids=frozenset(), go_live=None, now=NOW)
+        assert message.startswith("Nothing was saved: hours must be above 0")
+    assert session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2232)) is None

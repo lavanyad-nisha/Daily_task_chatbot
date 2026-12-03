@@ -188,3 +188,16 @@ def test_missing_dates_numbers_link_to_the_openproject_task_page():
                 if w.get("textParagraph", {}).get("text", "").startswith("Missing dates"))
     assert '<a href="https://openproject.example.org/work_packages/2481"><b>#2481</b></a>' in note
     assert "Login &lt;b&gt;check&lt;/b&gt;" in note  # the subject is escaped
+
+
+def test_zero_hours_means_the_task_was_not_worked_and_is_skipped():
+    parsed = parse_dsr_form(_form(hours_2481="0", work_2481="Not yet started"), ALLOWED)
+    assert parsed.entries == [] and parsed.errors == []
+    parsed = parse_dsr_form(_form(hours_2481="0.00", work_2481="Not yet started"), ALLOWED)
+    assert parsed.entries == [] and parsed.errors == []
+
+
+def test_hours_outside_the_range_are_an_error():
+    for raw in ("-1", "25"):
+        parsed = parse_dsr_form(_form(hours_2481=raw, work_2481="x"), ALLOWED)
+        assert parsed.entries == [] and "above 0 and at most 24" in parsed.errors[0]
