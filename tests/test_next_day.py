@@ -91,7 +91,7 @@ def test_render_shows_remaining_note_and_mismatch_lines():
 def test_render_with_no_open_tasks_says_so():
     plan = build_next_day_plan(run_date=RUN, open_assignments=[],
                                previous_dsr_date=None, previous_entries={})
-    assert "No open assigned tasks." in render_next_day_plan(plan, "Asha")
+    assert "No open tasks due today or overdue." in render_next_day_plan(plan, "Asha")
 
 
 # ---- previous DSR lookup (rolled back) -------------------------------------------
