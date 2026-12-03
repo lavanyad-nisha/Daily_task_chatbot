@@ -210,7 +210,8 @@ def _text_input(name: str, label: str, kind: str, value: str | None) -> dict[str
 
 
 def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[int]) -> ParsedForm:
-    """Turn submitted form inputs into entries. Rows with no hours are skipped, not errors."""
+    """Turn submitted form inputs into entries. Rows with blank or 0 hours are skipped, not errors:
+    0 means the task was not worked on today."""
     result = ParsedForm()
     wp_ids = sorted({
         int(name.split("_", 1)[1]) for name in form_inputs
@@ -224,6 +225,11 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
             hours = Decimal(raw_hours)
         except (InvalidOperation, ValueError):
             result.errors.append(f"hours for #{wp} must be a number")
+            continue
+        if hours == 0:
+            continue
+        if not Decimal(0) < hours <= Decimal(24):
+            result.errors.append(f"hours for #{wp} must be above 0 and at most 24")
             continue
         description = _value(form_inputs, work_field(wp))
         if not description:
