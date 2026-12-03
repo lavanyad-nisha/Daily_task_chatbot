@@ -566,6 +566,23 @@ async def _confirm_update(common: dict[str, Any], session: Session, op_client: A
     return _text(await _save_change(session, op_client, settings, employee, today, change, now))
 
 
+async def _clock_reply(event: dict[str, Any], *, session: Session, op_client: Any, settings: Settings,
+                       employee: Employee, today: date, time_text: str | None) -> dict[str, Any]:
+    """CLOCK HH:MM: show what the bot would send at that time. Bot admins in a private chat only."""
+    if not settings.time_simulator_enabled:
+        return _text("The time simulator is turned off on this server.")
+    if not is_private_chat(event):
+        return _text("Please message me privately to use CLOCK.")
+    user = (event.get("user") or {}).get("name")
+    if user not in set(settings.bot_admin_chat_user_ids):
+        return _text("Only bot admins can use CLOCK.")
+    if time_text is None:
+        return _text("Use: CLOCK HH:MM, for example CLOCK 09:30 or CLOCK 20:30 (24-hour, IST).")
+    from daily_task_bot.services.time_simulator import simulate_at  # lazy: avoids a circular import
+    at = datetime.strptime(time_text, "%H:%M").time()
+    return _text(await simulate_at(session, op_client, settings, employee, at, today))
+
+
 async def handle_chat_event(
     event: dict[str, Any],
     *,
@@ -615,6 +632,9 @@ async def handle_chat_event(
     if kind == "MESSAGE":
         text = message_text(event)
         command = parse_command(text)
+        if command.name == "CLOCK":
+            return await _clock_reply(event, session=session, op_client=op_client, settings=settings,
+                                      employee=employee, today=today, time_text=command.args.get("time"))
         if (command.error and interpreter is not None and settings.free_text_updates
                 and command.name in ("HELP", "ERROR") and is_private_chat(event)
                 and text.split()[0].upper() not in SPACE_COMMANDS):

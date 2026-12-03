@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Kolkata"
     run_secret: SecretStr | None = None
     dry_run: bool = True  # safe default: never post to Chat unless explicitly disabled
+    # CLOCK HH:MM shows what the bot would send at that time, for bot admins in a private chat. Off by default.
+    time_simulator_enabled: bool = False
     # All external writes (Chat posts now; Jibble and OpenProject later) stay off until approved.
     allow_external_writes: bool = False
 

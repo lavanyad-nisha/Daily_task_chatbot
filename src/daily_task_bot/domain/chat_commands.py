@@ -10,6 +10,7 @@ Only these commands are accepted. Anything else gets the help text, so the bot n
   PREVIEW                      show where today's saved entries would be routed
 """
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -82,7 +83,18 @@ def parse_command(text: str) -> Command:
             return Command("ERROR", error="Use numbers only: STATUS [task] [status id]")
         return Command("STATUS", {"task": task, "status_id": int(parts[2])})
 
+    if word == "CLOCK":  # bot admins only, private chat; see services/time_simulator.py
+        if len(parts) == 1:
+            return Command("CLOCK", {"time": None})
+        if len(parts) == 2 and _is_clock_time(parts[1]):
+            return Command("CLOCK", {"time": parts[1]})
+        return Command("ERROR", error="Use: CLOCK HH:MM, for example CLOCK 09:30 (24-hour, IST).")
+
     return Command("HELP", error="Sorry, I did not understand that.")
+
+
+def _is_clock_time(value: str) -> bool:
+    return re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value) is not None
 
 
 def _task_number(value: str) -> int | None:
