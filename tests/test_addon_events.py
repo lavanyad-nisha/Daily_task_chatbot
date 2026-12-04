@@ -228,3 +228,18 @@ def test_no_built_in_reply_uses_angle_bracket_placeholders():
     for path in [src / "domain" / "chat_commands.py", src / "services" / "chat_events.py",
                  src / "services" / "dsr_updates.py"]:
         assert not re.search(r"<(client|task|hours|work done|status id)>", path.read_text(encoding="utf-8")), path
+
+
+def test_a_closed_form_updates_the_clicked_message():
+    from daily_task_bot.domain.chat_cards import closed_form
+    reply = to_addon_response(closed_form("Thanks. 1 task(s) recorded."), "https://x/chat", "CARD_CLICKED")
+    action = reply["hostAppDataAction"]["chatDataAction"]
+    assert "createMessageAction" not in action
+    message = action["updateMessageAction"]["message"]
+    assert message == {"text": "Thanks. 1 task(s) recorded.", "cardsV2": []}  # form removed, no actionResponse
+
+
+def test_an_update_reply_outside_a_click_posts_a_new_message():
+    from daily_task_bot.domain.chat_cards import closed_form
+    reply = to_addon_response(closed_form("x"), "https://x/chat", "MESSAGE")
+    assert "createMessageAction" in reply["hostAppDataAction"]["chatDataAction"]
