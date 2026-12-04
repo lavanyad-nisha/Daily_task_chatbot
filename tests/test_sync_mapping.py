@@ -97,3 +97,10 @@ def test_payload_hash_is_deterministic_and_detects_changes():
     assert payload_hash(_payload()) == payload_hash(_payload())
     assert payload_hash(_payload()) != payload_hash(_payload(hours=Decimal("3")))
     assert payload_hash(_payload()) != payload_hash(_payload(description="Other work"))
+
+
+def test_time_entry_names_the_employee_when_given():
+    assert _payload(user_id=42)["_links"]["user"] == {"href": "/api/v3/users/42"}
+    assert "user" not in _payload()["_links"]
+    with pytest.raises(ValueError):
+        _payload(user_id=0)

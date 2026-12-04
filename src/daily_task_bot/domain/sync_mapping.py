@@ -50,8 +50,13 @@ def openproject_time_entry_payload(
     hours: Decimal,
     description: str,
     activity_id: int | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
-    """Build the POST body for an OpenProject time entry. Pure; nothing is sent."""
+    """Build the POST body for an OpenProject time entry. Pure; nothing is sent.
+
+    user_id is the employee's OpenProject user. Without it OpenProject logs the time for the API
+    key's own account (the bot), not the employee.
+    """
     if work_package_id <= 0:
         raise ValueError("work_package_id must be positive")
     if activity_id is not None and activity_id <= 0:
@@ -66,6 +71,10 @@ def openproject_time_entry_payload(
     links: dict[str, Any] = {"entity": {"href": f"/api/v3/work_packages/{work_package_id}"}}
     if activity_id is not None:
         links["activity"] = {"href": f"/api/v3/time_entries/activities/{activity_id}"}
+    if user_id is not None:
+        if user_id <= 0:
+            raise ValueError("user_id must be positive when given")
+        links["user"] = {"href": f"/api/v3/users/{user_id}"}
     return {
         "comment": {"raw": f"{text}\n[{key}]"},
         "spentOn": spent_on.isoformat(),

@@ -102,7 +102,8 @@ class RunSummary:
 
 # ---- enqueue ------------------------------------------------------------------
 
-def build_entry_payload(entry: DsrEntry, submission: DsrSubmission, activity_id: int | None = None) -> dict:
+def build_entry_payload(entry: DsrEntry, submission: DsrSubmission, activity_id: int | None = None,
+                        user_id: int | None = None) -> dict:
     return openproject_time_entry_payload(
         dsr_entry_id=entry.id,
         work_package_id=entry.work_package_id,
@@ -110,6 +111,7 @@ def build_entry_payload(entry: DsrEntry, submission: DsrSubmission, activity_id:
         hours=entry.hours_spent,
         description=entry.work_done,
         activity_id=activity_id,
+        user_id=user_id,
     )
 
 
@@ -335,7 +337,9 @@ async def _process_time(
         return RecordResult(record.id, status, "no time-entry activity is configured", target=TARGET)
 
     record.payload_hash = payload_hash(build_entry_payload(entry, submission))
-    payload = build_entry_payload(entry, submission, activity_id=time_activity_id)
+    # The employee's own OpenProject user, so the time is theirs and not the bot account's.
+    payload = build_entry_payload(entry, submission, activity_id=time_activity_id,
+                                  user_id=employee.openproject_user_id)
 
     candidates = await client.find_time_entry_candidates(
         work_package_id=entry.work_package_id,
