@@ -30,7 +30,7 @@ from daily_task_bot.db.models import (
 )
 from daily_task_bot.domain.models import WorkPackage
 from daily_task_bot.services.chat_events import handle_chat_event
-from daily_task_bot.services.chat_reminders import run_reminder_cycle, send_evening_reminders
+from daily_task_bot.services.chat_reminders import run_reminder_cycle, send_evening_reminders, send_morning_plans
 
 ROOT = Path(__file__).resolve().parent.parent
 TZ = ZoneInfo("Asia/Kolkata")
@@ -259,3 +259,31 @@ def test_reminders_go_only_to_pilot_employees(engine):
     gchat = FakeGChat()
     result = asyncio.run(send_evening_reminders(factory, _settings(), FakeOpenProject(), gchat, now=NOW))
     assert result["sent"] == 1 and len(gchat.cards) == 1
+
+
+class CountingOpenProject(FakeOpenProject):
+    def __init__(self):
+        super().__init__(assigned=(2481,))
+        self.calls = []
+
+    async def get_statuses(self):
+        self.calls.append("statuses")
+        return self.statuses
+
+    async def get_open_work_packages(self, statuses, project_ids=None, assignee_id=None):
+        self.calls.append(("open", assignee_id))
+        return await super().get_open_work_packages(statuses, project_ids, assignee_id)
+
+
+@pytest.mark.usefixtures("cleanup")
+def test_morning_plan_reads_only_the_persons_tasks_and_nothing_once_sent(engine):
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _employee(s, chat=CHAT_USER)
+        s.commit()
+    op, gchat = CountingOpenProject(), FakeGChat()
+    first = asyncio.run(send_morning_plans(factory, _settings(), op, gchat, now=NOW))
+    assert first["sent"] == 1 and ("open", OP_USER) in op.calls and ("open", None) not in op.calls
+    op.calls.clear()
+    again = asyncio.run(send_morning_plans(factory, _settings(), op, gchat, now=NOW))
+    assert again == {"sent": 0, "skipped": 1, "failed": 0} and op.calls == []  # every cycle after 09:30

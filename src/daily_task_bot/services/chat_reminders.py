@@ -76,18 +76,23 @@ async def send_morning_plans(session_factory: sessionmaker, settings: Settings, 
                              gchat: Any, *, now: datetime) -> dict[str, int]:
     today = local_today(settings, now)
     counts = {"sent": 0, "skipped": 0, "failed": 0}
-    statuses = await op_client.get_statuses()
-    packages = await op_client.get_open_work_packages(statuses, settings.openproject_project_ids or None)
     with session_factory() as session:
         employees = session.scalars(select(Employee).where(
             Employee.is_active.is_(True), Employee.chat_user_id.is_not(None),
             Employee.openproject_user_id.is_not(None))).all()
         employees = [e for e in employees if e.chat_user_id in set(settings.pilot_chat_user_ids)]
-        for employee in employees:
-            if _already_sent(session, employee.id, "morning", today):
-                counts["skipped"] += 1
-                continue
+        pending = [e for e in employees if not _already_sent(session, e.id, "morning", today)]
+        counts["skipped"] = len(employees) - len(pending)
+        if not pending:
+            # The loop runs every cycle after the morning time: no OpenProject calls once all are sent.
+            return counts
+        statuses = await op_client.get_statuses()
+        for employee in pending:
             try:
+                # Only this person's open tasks: one small request instead of every open task.
+                packages = await op_client.get_open_work_packages(
+                    statuses, settings.openproject_project_ids or None,
+                    assignee_id=employee.openproject_user_id)
                 text = morning_text_for(session, settings, employee, today, statuses, packages)
                 await _send_to(gchat, employee.chat_user_id, text)
                 _mark(session, employee.id, "morning", today)
