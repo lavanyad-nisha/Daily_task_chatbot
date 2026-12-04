@@ -115,6 +115,16 @@ def _styled_text(text: str, color: str | None = None, bold: bool = False) -> dic
     return _text(_styled(text, color, bold))
 
 
+def closed_form(message: str) -> dict[str, Any]:
+    """Replace a submitted form (the clicked message) with the confirmation text, so it cannot be sent twice.
+
+    actionResponse UPDATE_MESSAGE tells Chat to update the message that holds the button instead of
+    posting a new one (api/addon.py turns it into updateMessageAction for add-on events). The empty
+    cardsV2 removes the form.
+    """
+    return {"actionResponse": {"type": "UPDATE_MESSAGE"}, "text": message, "cardsV2": []}
+
+
 def build_dsr_card(
     *, employee_name: str, dsr_date: date, tasks: list[CardTask], status_choices: list[StatusChoice],
     window_days: int = 7, missing_dates: list[CardTask] | None = None,

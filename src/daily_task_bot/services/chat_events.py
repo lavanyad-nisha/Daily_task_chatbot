@@ -31,6 +31,7 @@ from daily_task_bot.domain.chat_cards import (
     build_dsr_card,
     build_task_form_card,
     build_update_card,
+    closed_form,
     due_label,
     parse_dsr_form,
     parse_update_form,
@@ -547,7 +548,7 @@ async def _confirm_update(common: dict[str, Any], session: Session, op_client: A
     """Save or cancel a check-and-save form. Every value is checked again here."""
     params = common.get("parameters") or {}
     if common.get("invokedFunction") == CANCEL_UPDATE_FUNCTION:
-        return _text("Cancelled. Nothing was saved.")
+        return closed_form("Cancelled. Nothing was saved.")
     if params.get("dsr_date") != today.isoformat():
         return _text("This form is for a different day. Send the update again.")
     raw_task = str(params.get("task") or "")
@@ -563,7 +564,10 @@ async def _confirm_update(common: dict[str, Any], session: Session, op_client: A
     if problems:
         return _text("Nothing was saved. " + "; ".join(problems))
     change = TaskChange(wp_id, hours=parsed.hours, work_done=parsed.work_done, status_id=parsed.status_id)
-    return _text(await _save_change(session, op_client, settings, employee, today, change, now))
+    message = await _save_change(session, op_client, settings, employee, today, change, now)
+    if message.startswith("Saved task #"):
+        return closed_form(message)
+    return _text(message)
 
 
 async def _clock_reply(event: dict[str, Any], *, session: Session, op_client: Any, settings: Settings,
@@ -727,6 +731,7 @@ async def handle_chat_event(
         if blank:
             listed = ", ".join(f"#{t.work_package_id} {t.subject}" for t in blank)
             reply += f"\nNot filled in yet: {listed}. Type DSR to fill them in."
-        return _text(reply)
+        # The form is done with: replace it, so it cannot be submitted again. Errors above keep it open.
+        return closed_form(reply)
 
     return _text("Sorry, I did not understand that.")

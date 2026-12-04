@@ -88,5 +88,9 @@ def to_addon_response(body: dict[str, Any], endpoint_url: str, event_type: str |
     if event_type == "REMOVED_FROM_SPACE" or not body:
         return {}
     message = copy.deepcopy(body)
+    update = (message.pop("actionResponse", None) or {}).get("type") == "UPDATE_MESSAGE"
     _point_actions_at_endpoint(message, endpoint_url)
+    if update and event_type == "CARD_CLICKED":
+        # Replace the message whose button was clicked (e.g. close a submitted form).
+        return {"hostAppDataAction": {"chatDataAction": {"updateMessageAction": {"message": message}}}}
     return {"hostAppDataAction": {"chatDataAction": {"createMessageAction": {"message": message}}}}

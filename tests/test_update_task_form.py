@@ -332,3 +332,12 @@ def test_the_save_step_refuses_hours_outside_the_range(session):
                                     allowed_status_ids=frozenset(), go_live=None, now=NOW)
         assert message.startswith("Nothing was saved: hours must be above 0")
     assert session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 2232)) is None
+
+
+def test_a_saved_form_is_closed_and_a_form_with_errors_stays_open(session):
+    saved = _run(session, _save(2481, "1", "login checked"))
+    assert saved["actionResponse"] == {"type": "UPDATE_MESSAGE"} and saved["cardsV2"] == []
+    again = _run(session, _save(2481, "1", "login checked"))  # nothing changed: still closes the form
+    assert again["actionResponse"]["type"] == "UPDATE_MESSAGE"
+    bad = _run(session, _save(2232, "25", "too many"))  # needs fixing: the form stays for the person
+    assert "actionResponse" not in bad and "must be above 0" in bad["text"]
