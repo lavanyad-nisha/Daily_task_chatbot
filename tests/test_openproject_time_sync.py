@@ -190,6 +190,8 @@ def test_confirmed_entry_is_posted_once_and_marked_sent(factory):
     assert op.creates[0]["_links"]["entity"]["href"] == f"/api/v3/work_packages/{WP}"
     assert op.creates[0]["hours"] == "PT2H30M"
     assert op.creates[0]["_links"]["activity"] == {"href": f"/api/v3/time_entries/activities/{ACTIVITY_ID}"}
+    # Logged for the employee, not the bot account that owns the API key (bug found at go-live).
+    assert op.creates[0]["_links"]["user"] == {"href": f"/api/v3/users/{OP_USER}"}
     rec = record_for(factory, entry_id)
     assert rec["status"] == "sent" and rec["ref"] == "901" and rec["locked_until"] is None
 
