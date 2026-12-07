@@ -18,8 +18,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, ExternalSyncRecord
-from daily_task_bot.domain.sync_mapping import MAX_HOURS, payload_hash, status_change_payload
+from daily_task_bot.domain.sync_mapping import (
+    MAX_HOURS,
+    PROGRESS_TARGET,
+    payload_hash,
+    progress_fingerprint,
+    status_change_payload,
+)
 from daily_task_bot.services.dsr import (
+    MAX_REMAINING_HOURS,
     DsrConflictError,
     DsrValidationError,
     EntryInput,
@@ -48,6 +55,7 @@ class TaskChange:
     work_done: str | None = None
     status_id: int | None = None
     remaining_work: str | None = None
+    remaining_hours: Decimal | None = None
 
 
 def _todays_submission(session: Session, employee: Employee, day: date) -> DsrSubmission | None:
@@ -72,6 +80,8 @@ def _refresh_hashes(session: Session, submission: DsrSubmission, entry: DsrEntry
         elif record.target == STATUS_TARGET and entry.new_status_id is not None:
             record.payload_hash = payload_hash(status_change_payload(
                 work_package_id=entry.work_package_id, status_id=entry.new_status_id))
+        elif record.target == PROGRESS_TARGET:
+            record.payload_hash = payload_hash(progress_fingerprint(entry))
         elif record.target == JIBBLE_TARGET:
             from daily_task_bot.domain.sync_mapping import jibble_fingerprint
             record.payload_hash = payload_hash(jibble_fingerprint(entry, submission))
@@ -92,6 +102,8 @@ def apply_task_change(
         return f"Nothing was saved: hours must be above 0 and at most {MAX_HOURS}."
     if change.status_id is not None and change.status_id not in allowed_status_ids:
         return "That status is not on the approved list. Use a status number from the approved choices."
+    if change.remaining_hours is not None and not Decimal("0") <= change.remaining_hours <= MAX_REMAINING_HOURS:
+        return f"Nothing was saved: remaining hours must be between 0 and {MAX_REMAINING_HOURS}."
 
     submission = _todays_submission(session, employee, today)
     if submission is None:
@@ -101,7 +113,7 @@ def apply_task_change(
             submission = create_draft(
                 session, employee_id=employee.id, dsr_date=today,
                 entries=[EntryInput(change.work_package_id, change.hours, change.work_done,
-                                    change.remaining_work, change.status_id)],
+                                    change.remaining_work, change.status_id, change.remaining_hours)],
                 allowed_status_ids=allowed_status_ids,
             )
             confirm_submission(session, submission.id, now=now, go_live=go_live)
@@ -124,7 +136,8 @@ def apply_task_change(
             return "Record hours and work for this task first with UPDATE [task] [hours] [work done]."
         entry = DsrEntry(submission_id=submission.id, work_package_id=change.work_package_id,
                          hours_spent=change.hours, work_done=change.work_done,
-                         remaining_work=change.remaining_work, new_status_id=change.status_id)
+                         remaining_work=change.remaining_work, new_status_id=change.status_id,
+                         remaining_hours=change.remaining_hours)
         session.add(entry)
         session.flush()
         submission.entries.append(entry)
@@ -137,6 +150,8 @@ def apply_task_change(
             entry.new_status_id = change.status_id
         if change.remaining_work is not None:
             entry.remaining_work = change.remaining_work
+        if change.remaining_hours is not None:
+            entry.remaining_hours = change.remaining_hours
         session.flush()
 
     if submission.status == "draft":
@@ -196,6 +211,7 @@ def _unchanged(entry: DsrEntry, change: TaskChange) -> bool:
     return ((change.hours is None or change.hours == entry.hours_spent)
             and (change.work_done is None or change.work_done == entry.work_done)
             and (change.remaining_work is None or change.remaining_work == entry.remaining_work)
+            and (change.remaining_hours is None or change.remaining_hours == entry.remaining_hours)
             and (change.status_id is None or change.status_id == entry.new_status_id))
 
 

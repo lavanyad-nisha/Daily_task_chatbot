@@ -27,6 +27,7 @@ from daily_task_bot.domain.chat_cards import (
     build_task_form_card,
     hours_field,
     remaining_field,
+    remaining_hours_field,
     status_field,
     work_field,
 )
@@ -75,7 +76,7 @@ def test_task_form_has_the_four_boxes_for_that_task_only():
     card = build_task_form_card(employee_name="Asha", dsr_date=TODAY, task=task,
                                 status_choices=[StatusChoice(7, "In progress")])
     boxes, widgets = _inputs(card)
-    assert set(boxes) == {hours_field(2232), work_field(2232), remaining_field(2232)}
+    assert set(boxes) == {hours_field(2232), work_field(2232), remaining_field(2232), remaining_hours_field(2232)}
     assert any(w.get("selectionInput", {}).get("name") == status_field(2232) for w in widgets)
     save = widgets[-1]["buttonList"]["buttons"][0]["onClick"]["action"]
     assert save["function"] == SUBMIT_FUNCTION

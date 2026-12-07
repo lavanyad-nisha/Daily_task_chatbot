@@ -210,3 +210,25 @@ def test_day_total_over_24_hours_is_refused(session):
     _say(session, "UPDATE 2 20 Long day")
     assert "more than 24 hours" in _say(session, "UPDATE 1 10 Too much")
     assert _entry(session, emp, 1774) is None
+
+
+def test_remaining_hours_are_saved_on_the_entry_and_queue_a_progress_record(session):
+    from daily_task_bot.services.dsr_updates import TaskChange, apply_task_change
+    emp = _employee(session)
+    message = apply_task_change(session, employee=emp, today=TODAY, now=NOW, go_live=date(2026, 1, 1),
+                                allowed_status_ids=frozenset({7}),
+                                change=TaskChange(2481, hours=Decimal("2"), work_done="Fixed export",
+                                                  remaining_hours=Decimal("1.5")))
+    assert message.startswith("Saved task #2481")
+    assert _entry(session, emp, 2481).remaining_hours == Decimal("1.5")
+    assert "openproject_progress" in {r.target for r in session.scalars(select(ExternalSyncRecord))}
+
+
+def test_remaining_hours_outside_the_range_are_refused(session):
+    from daily_task_bot.services.dsr_updates import TaskChange, apply_task_change
+    emp = _employee(session)
+    message = apply_task_change(session, employee=emp, today=TODAY, now=NOW, go_live=None,
+                                allowed_status_ids=frozenset(),
+                                change=TaskChange(2481, hours=Decimal("2"), work_done="x",
+                                                  remaining_hours=Decimal("-1")))
+    assert message.startswith("Nothing was saved: remaining hours")

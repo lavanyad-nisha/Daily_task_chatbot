@@ -242,6 +242,7 @@ def prefill_for(session: Session, employee: Employee, today: date) -> dict[int, 
             "hours": _fmt_hours(e.hours_spent),
             "work": e.work_done,
             "remaining": e.remaining_work,
+            "remaining_hours": None if e.remaining_hours is None else _fmt_hours(e.remaining_hours),
             "status": str(e.new_status_id) if e.new_status_id is not None else None,
         }
         for e in submission.entries
@@ -685,7 +686,8 @@ async def handle_chat_event(
                          "Type DSR to open the form again.")
         changes = changed_rows(session, employee, today, [
             TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done,
-                       status_id=e.new_status_id, remaining_work=e.remaining_work)
+                       status_id=e.new_status_id, remaining_work=e.remaining_work,
+                       remaining_hours=e.remaining_hours)
             for e in parsed.entries])
         # Only rows that change are checked: a row saved earlier today and left as it was must not
         # block the new rows, even if that task was closed or reassigned since.

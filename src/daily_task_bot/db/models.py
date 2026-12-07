@@ -39,7 +39,7 @@ from daily_task_bot.db.base import Base
 PLAN_STATUSES = ("pending", "sent", "failed", "skipped_leave", "skipped_holiday")
 SUBMISSION_STATUSES = ("draft", "confirmed", "superseded")
 SYNC_STATUSES = ("pending", "in_progress", "sent", "retry_wait", "failed_permanent", "needs_review")
-SYNC_TARGETS = ("openproject_time", "openproject_status", "jibble_time")
+SYNC_TARGETS = ("openproject_time", "openproject_status", "openproject_progress", "jibble_time")
 ERROR_CLASSES = ("retryable", "permanent", "review")
 
 
@@ -190,6 +190,8 @@ class DsrEntry(Base):
         UniqueConstraint("submission_id", "work_package_id", name="uq_dsr_entries_sub_wp"),
         CheckConstraint("hours_spent > 0 AND hours_spent <= 24", name="hours_range"),
         CheckConstraint("new_status_id IS NULL OR new_status_id > 0", name="status_id_positive"),
+        CheckConstraint("remaining_hours IS NULL OR (remaining_hours >= 0 AND remaining_hours <= 9999)",
+                        name="remaining_hours_range"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -202,6 +204,9 @@ class DsrEntry(Base):
     # The employee's description of the work. The task title is read from OpenProject, not stored.
     work_done: Mapped[str] = mapped_column(Text)
     remaining_work: Mapped[str | None] = mapped_column(Text)
+    # Hours left on the task, as a number. When set, the sync writes OpenProject's Work, Remaining work
+    # and % Complete from it. The free-text remaining_work above is only a note.
+    remaining_hours: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     # Optional status the employee chose for this task. Must be in the configured choice list.
     new_status_id: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(

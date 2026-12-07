@@ -1,8 +1,11 @@
 """OpenProject sync for DSR entries: time entries and task status changes.
 
-Two targets share one set of safety rules:
-- openproject_time:   POST a time entry (hours, description, date)
-- openproject_status: PATCH the work package status, only when the employee chose one
+Three targets share one set of safety rules:
+- openproject_time:     POST a time entry (hours, description, date)
+- openproject_status:   PATCH the work package status, only when the employee chose one
+- openproject_progress: PATCH Work, Remaining work and % Complete (and the Description of a completed,
+                        closed or rejected task). Runs only after the entry's time entry is sent, because
+                        the numbers are worked out from OpenProject's total spent time.
 
 Rules applied to every record, in order:
 1. Authorization: the submission is confirmed and current, the employee is active, and the
@@ -36,15 +39,23 @@ from daily_task_bot.clients.openproject import (
     WritesDisabledError,
 )
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, ExternalSyncRecord
+from daily_task_bot.domain.progress import (
+    description_for_completion,
+    hours_to_duration,
+    progress_values,
+)
 from daily_task_bot.domain.sync_mapping import (
+    PROGRESS_TARGET,
     STATUS_TARGET,
     decide_time_entry_action,
     jibble_fingerprint,
     jibble_hour_idempotency_key,
+    openproject_progress_idempotency_key,
     openproject_status_idempotency_key,
     openproject_time_entry_payload,
     openproject_time_idempotency_key,
     payload_hash,
+    progress_fingerprint,
     status_change_payload,
 )
 from daily_task_bot.domain.sync_policy import (
@@ -53,10 +64,12 @@ from daily_task_bot.domain.sync_policy import (
     safe_error_text,
     should_give_up,
 )
+from daily_task_bot.domain.task_window import DEFAULT_COMPLETED_STATUS_IDS
 
 TARGET = "openproject_time"
 JIBBLE_TARGET = "jibble_time"
-OPENPROJECT_TARGETS = (TARGET, STATUS_TARGET)
+OPENPROJECT_TARGETS = (TARGET, STATUS_TARGET, PROGRESS_TARGET)
+PROGRESS_WAIT = timedelta(minutes=5)
 LEASE = timedelta(minutes=5)
 DEFAULT_BATCH = 20
 
@@ -76,6 +89,10 @@ class OpenProjectPort(Protocol):
     async def create_time_entry(self, payload: dict) -> int: ...
     async def update_work_package_status(
         self, work_package_id: int, *, lock_version: int, status_id: int
+    ) -> None: ...
+    async def update_work_package_progress(
+        self, work_package_id: int, *, lock_version: int, estimated_time: str, remaining_time: str,
+        percentage_done: int, description: str | None = None,
     ) -> None: ...
     async def get_allowed_status_ids(self, work_package_id: int, *, lock_version: int) -> set[int]: ...
 
@@ -136,6 +153,12 @@ def _has_record(session: Session, entry_id: int, target: str) -> bool:
     ) is not None
 
 
+def _wants_progress(entry: DsrEntry) -> bool:
+    """A progress record is made when the employee gave remaining hours or chose a status. Whether the
+    status is a completed one is decided when the record is processed (it needs OpenProject's statuses)."""
+    return entry.remaining_hours is not None or entry.new_status_id is not None
+
+
 def enqueue_for_submission(
     session: Session, submission: DsrSubmission, *, go_live: date | None = None
 ) -> int:
@@ -145,7 +168,8 @@ def enqueue_for_submission(
     Historical submissions are never touched.
 
     Per entry: one OpenProject time record, one OpenProject status record if a status was
-    chosen, and one Jibble time record. Jibble records are created but never processed by the
+    chosen, one OpenProject progress record if remaining hours or a status was given, and one Jibble
+    time record. Jibble records are created but never processed by the
     OpenProject runner. Employees without a Jibble mapping get a Jibble record in needs_review.
     """
     if go_live is None or submission.dsr_date < go_live:
@@ -174,6 +198,16 @@ def enqueue_for_submission(
                 target=STATUS_TARGET,
                 idempotency_key=openproject_status_idempotency_key(entry.id),
                 payload_hash=payload_hash(payload),
+                status="pending",
+            ))
+            created += 1
+        if _wants_progress(entry) and not _has_record(session, entry.id, PROGRESS_TARGET):
+            session.add(ExternalSyncRecord(
+                dsr_entry_id=entry.id,
+                employee_id=employee.id,
+                target=PROGRESS_TARGET,
+                idempotency_key=openproject_progress_idempotency_key(entry.id),
+                payload_hash=payload_hash(progress_fingerprint(entry)),
                 status="pending",
             ))
             created += 1
@@ -414,6 +448,66 @@ async def _process_status(
     return RecordResult(record.id, "updated", target=STATUS_TARGET)
 
 
+async def _process_progress(
+    session: Session, record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
+    *, now: datetime, statuses, dry_run: bool, completed_status_ids: frozenset[int],
+) -> RecordResult:
+    entry = record.entry
+    time_record = session.scalar(select(ExternalSyncRecord).where(
+        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == TARGET))
+    if time_record is None or time_record.status in ("failed_permanent", "needs_review"):
+        status = _needs_review(record, "the time entry was not sent, so the task's progress was not worked out")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET)
+    if time_record.status != "sent":
+        # Wait for the time entry. Not a failure: no attempt is counted.
+        record.status = "pending"
+        record.next_attempt_at = now + PROGRESS_WAIT
+        _release(record)
+        return RecordResult(record.id, "retry_wait", "waiting for the time entry", target=PROGRESS_TARGET)
+
+    # A closed task is fine here: the status may already have been set to Closed or Rejected.
+    wp = await client.get_work_package(entry.work_package_id, statuses)
+    if wp is None:
+        status = _permanent(record, "work package not found or not visible")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET)
+    if wp.assignee_id != employee.openproject_user_id:
+        status = _needs_review(record, "work package is not assigned to this employee")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET)
+
+    chosen = (statuses or {}).get(entry.new_status_id) if entry.new_status_id is not None else None
+    completed = entry.new_status_id is not None and (
+        entry.new_status_id in completed_status_ids or bool(chosen and chosen.is_closed))
+    if wp.spent_hours is None:
+        status = _needs_review(record, "OpenProject did not report the spent time")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET)
+    values = progress_values(spent_hours=wp.spent_hours, remaining_hours=entry.remaining_hours,
+                             completed=completed)
+    if values is None:
+        _mark_sent(record, f"{wp.id}:nothing-to-write", now)
+        return RecordResult(record.id, "reused", "no remaining hours and not a completed status",
+                            target=PROGRESS_TARGET)
+    description = description_for_completion(wp.description_raw, entry.work_done, completed)
+    if not wp.can_update:
+        status = _needs_review(record, "API user has no permission to update this work package")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET)
+    if wp.lock_version is None:
+        status = _needs_review(record, "work package lock version unknown; refusing to update")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET)
+    record.payload_hash = payload_hash({
+        "workPackageId": wp.id, "work": str(values.work_hours), "remaining": str(values.remaining_hours),
+        "percent": values.percent, "description": description,
+    })
+    if dry_run:
+        return RecordResult(record.id, "would_update", "dry run: no request sent", target=PROGRESS_TARGET)
+    await client.update_work_package_progress(
+        wp.id, lock_version=wp.lock_version, estimated_time=hours_to_duration(values.work_hours),
+        remaining_time=hours_to_duration(values.remaining_hours), percentage_done=values.percent,
+        description=description,
+    )
+    _mark_sent(record, f"{wp.id}:{values.percent}", now)
+    return RecordResult(record.id, "updated", target=PROGRESS_TARGET)
+
+
 async def process_record(
     session: Session,
     record: ExternalSyncRecord,
@@ -424,6 +518,7 @@ async def process_record(
     dry_run: bool = False,
     time_activity_id: int | None = None,
     status_choices: frozenset[int] = frozenset(),
+    completed_status_ids: frozenset[int] = DEFAULT_COMPLETED_STATUS_IDS,
 ) -> RecordResult:
     """Run every safety check for one leased record and move it to its next status.
 
@@ -448,6 +543,9 @@ async def process_record(
             return await _process_status(session, record, client, employee, now=now,
                                          statuses=statuses, dry_run=dry_run,
                                          status_choices=status_choices)
+        if record.target == PROGRESS_TARGET:
+            return await _process_progress(session, record, client, employee, now=now, statuses=statuses,
+                                           dry_run=dry_run, completed_status_ids=completed_status_ids)
         status = _permanent(record, f"unknown target {record.target}")
         return RecordResult(record.id, status, target=record.target)
     except Exception as exc:  # classified by _handle_exception; unknown errors are re-raised
@@ -465,6 +563,7 @@ async def run_time_entry_sync(
     writes_allowed: bool,
     time_activity_id: int | None = None,
     status_choices: frozenset[int] = frozenset(),
+    completed_status_ids: frozenset[int] = DEFAULT_COMPLETED_STATUS_IDS,
     batch_size: int = DEFAULT_BATCH,
 ) -> RunSummary:
     """Claim a batch of due OpenProject records, then process each in its own transaction."""
@@ -484,7 +583,8 @@ async def run_time_entry_sync(
             record = session.get(ExternalSyncRecord, record_id)
             result = await process_record(session, record, client, now=now, statuses=statuses,
                                           time_activity_id=time_activity_id,
-                                          status_choices=status_choices)
+                                          status_choices=status_choices,
+                                          completed_status_ids=completed_status_ids)
             session.commit()
             summary.results.append(result)
     return summary
@@ -497,6 +597,7 @@ async def preview_time_entry_sync(
     now: datetime,
     time_activity_id: int | None = None,
     status_choices: frozenset[int] = frozenset(),
+    completed_status_ids: frozenset[int] = DEFAULT_COMPLETED_STATUS_IDS,
     batch_size: int = DEFAULT_BATCH,
 ) -> RunSummary:
     """Show what the sync would do for due records, without writing anything.
@@ -526,6 +627,7 @@ async def preview_time_entry_sync(
             result = await process_record(
                 session, record, client, now=now, statuses=statuses, dry_run=True,
                 time_activity_id=time_activity_id, status_choices=status_choices,
+                completed_status_ids=completed_status_ids,
             )
             session.rollback()
             summary.results.append(result)

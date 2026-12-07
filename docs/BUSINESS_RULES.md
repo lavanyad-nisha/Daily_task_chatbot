@@ -3,7 +3,8 @@
 ## Rule
 
 Management alone assigns tasks in OpenProject. The bot never creates, assigns, reassigns or
-deletes work packages, and never changes anything on a work package except its status.
+deletes work packages, and never changes anything on a work package except its status and its
+progress fields (below).
 The bot uses AI in two places, both with Claude Haiku 5.5 (`claude-haiku-5-5`), approved by the TL:
 summarising an employee's DSR text for the project Chat space (below), and reading free-text task
 updates in private chats (see "Free-text task updates"). Only the work-description text is
@@ -17,9 +18,12 @@ The only OpenProject writes the bot performs:
 - creating a time entry for a confirmed DSR entry (`POST /api/v3/time_entries`)
 - changing a work package's status, when the employee chose one in the DSR form
   (`PATCH /api/v3/work_packages/{id}`, body limited to the lock version and status)
+- updating a work package's progress fields (`PATCH /api/v3/work_packages/{id}`, body limited to the lock
+  version, Work, Remaining work, % Complete and Description), see "Progress fields" below
 
 Status choices are limited to the list in `DTB_DSR_STATUS_CHOICES`. An empty list turns status
 updates off. Enforced by `tests/test_business_rules.py`.
+
 
 ## Workflow
 
@@ -106,12 +110,38 @@ and NEW-then-seen cases.
 6. Confirmed entries are queued for OpenProject time-entry sync, only for DSRs on or after the
    go-live date. Sync re-checks open and assigned status before each write.
 
+## Progress fields (Work, Remaining work, % Complete, Description)
+
+After the employee reports hours, the bot fills OpenProject's progress fields on the task, so they match
+what was reported. This needs TL approval: it widens the earlier "status only" rule.
+
+- The DSR and `UPDATE [task]` forms have a **Remaining hours** box (a number, optional). The older free-text
+  box is now labelled **Remaining work (note)** and stays a note.
+- With remaining hours entered: **Remaining work** = those hours, **Work** = hours spent so far on the task
+  (all time entries in OpenProject, including today's) + remaining hours, **% Complete** = spent / Work,
+  rounded to a whole number. Work is always recalculated, so it replaces any estimate already there.
+- When the chosen status is **completed, closed or rejected** (Developed, Tested, Resolved, Passed, or any
+  status OpenProject marks as closed, such as Closed and Rejected): Remaining work = 0, % Complete = 100,
+  Work = hours spent, whatever remaining hours were entered.
+- **Description:** for those completed, closed or rejected statuses only, the employee's "work done" text is
+  written to the task's Description, and only when the Description is still empty. Existing text is never
+  changed.
+- Nothing is written when no remaining hours were entered and the status is not a completed one.
+- The write is its own sync record (`openproject_progress`). It runs after the entry's time entry has been
+  sent (the numbers come from OpenProject's total spent time), so it appears within a few minutes after the
+  time entry, not instantly. If the time entry was not sent, the record goes to review.
+- Same safety checks as the status change: the task exists and is assigned to the employee, the API user may
+  edit it, the lock version is current, and nothing is sent while external writes are off.
+- Known limit: a task set to a closed status (Closed, Rejected) from Chat is closed in OpenProject at once,
+  and the time-entry sync refuses closed tasks, so for those tasks the time entry, and with it the progress
+  and description write, is not sent. Tasks moved to Developed or Tested are not affected.
+
 ## Not allowed (enforced in code)
 
 - Creating, assigning, reassigning or deleting work packages.
-- Changing any work-package field other than status.
+- Changing any work-package field other than status and the progress fields above.
 - Editing or deleting time entries.
-- Any OpenProject write other than the two listed above.
+- Any OpenProject write other than the three listed above.
 - External writes while `DTB_ALLOW_EXTERNAL_WRITES=false`.
 
 ## Routing and preview (Phase B and C)

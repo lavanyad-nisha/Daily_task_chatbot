@@ -3,7 +3,8 @@
 Card structure follows the Chat API cardsV2 format. Each assigned task gets:
 - hours (text input, parsed as a decimal, blank = not worked today)
 - work description (multi-line text input)
-- remaining work (multi-line text input, optional)
+- remaining hours (number, optional): written to OpenProject's Remaining work, Work and % Complete
+- remaining work (multi-line note, optional)
 - status (dropdown of approved statuses, "No change" by default)
 
 Form input names encode the work package ID, so the submission can be mapped back exactly.
@@ -31,6 +32,10 @@ def remaining_field(wp_id: int) -> str:
     return f"remaining_{wp_id}"
 
 
+def remaining_hours_field(wp_id: int) -> str:
+    return f"remhours_{wp_id}"
+
+
 def status_field(wp_id: int) -> str:
     return f"status_{wp_id}"
 
@@ -46,6 +51,8 @@ class CardTask:
     sub_project: str | None = None  # the task's own project when it sits under the client
 
 
+REMAINING_HOURS_LABEL = "Remaining hours (number, optional)"
+REMAINING_NOTE_LABEL = "Remaining work (note)"
 OVERDUE_HEADER = "Overdue"
 NO_DUE_HEADER = "No due date"
 
@@ -170,8 +177,10 @@ def build_dsr_card(
                                                          saved.get("hours"))})
                 widgets.append({"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE",
                                                          saved.get("work"))})
-                widgets.append({"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE",
-                                                         saved.get("remaining"))})
+                widgets.append({"textInput": _text_input(remaining_hours_field(wp), REMAINING_HOURS_LABEL,
+                                                         "SINGLE_LINE", saved.get("remaining_hours"))})
+                widgets.append({"textInput": _text_input(remaining_field(wp), REMAINING_NOTE_LABEL,
+                                                         "MULTIPLE_LINE", saved.get("remaining"))})
                 widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
                                                    "type": "DROPDOWN", "items": choice_items}})
             section: dict[str, Any] = {"widgets": widgets}
@@ -202,6 +211,7 @@ class ParsedEntry:
     work_done: str
     remaining_work: str | None
     new_status_id: int | None
+    remaining_hours: Decimal | None = None
 
 
 @dataclass
@@ -258,7 +268,17 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
                 continue
             status_id = int(raw_status)
         remaining = _value(form_inputs, remaining_field(wp)) or None
-        result.entries.append(ParsedEntry(wp, hours, description, remaining, status_id))
+        remaining_hours: Decimal | None = None
+        raw_remaining = _value(form_inputs, remaining_hours_field(wp))
+        if raw_remaining:
+            try:
+                remaining_hours = Decimal(raw_remaining)
+            except (InvalidOperation, ValueError):
+                remaining_hours = None
+            if remaining_hours is None or not Decimal(0) <= remaining_hours <= Decimal(9999):
+                result.errors.append(f"remaining hours for #{wp} must be a number from 0 to 9999")
+                continue
+        result.entries.append(ParsedEntry(wp, hours, description, remaining, status_id, remaining_hours))
     return result
 
 
@@ -360,7 +380,10 @@ def build_task_form_card(
                  + '">Open in OpenProject</a>')] if openproject_url else []),
         {"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE", saved.get("hours"))},
         {"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE", saved.get("work"))},
-        {"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE", saved.get("remaining"))},
+        {"textInput": _text_input(remaining_hours_field(wp), REMAINING_HOURS_LABEL, "SINGLE_LINE",
+                                  saved.get("remaining_hours"))},
+        {"textInput": _text_input(remaining_field(wp), REMAINING_NOTE_LABEL, "MULTIPLE_LINE",
+                                  saved.get("remaining"))},
         {"selectionInput": {"name": status_field(wp), "label": "Status", "type": "DROPDOWN",
                             "items": choice_items}},
         {"buttonList": {"buttons": [{
