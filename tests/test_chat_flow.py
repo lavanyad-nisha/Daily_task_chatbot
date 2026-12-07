@@ -243,6 +243,38 @@ def test_reminders_do_nothing_while_external_writes_are_disabled():
     assert result["status"] == "skipped" and gchat.cards == [] and gchat.texts == []
 
 
+@pytest.mark.parametrize("day", [28, 29], ids=["saturday", "sunday"])
+def test_reminders_are_not_sent_on_weekends(day):
+    gchat = FakeGChat()
+    weekend = datetime(2026, 11, day, 19, 0, tzinfo=TZ)
+    result = asyncio.run(run_reminder_cycle(None, _settings(holidays_file=None),
+                                            FakeOpenProject(), gchat, now=weekend))
+    assert result == {"status": "skipped", "reason": "not a working day"}
+    assert gchat.cards == [] and gchat.texts == []
+
+
+def test_reminders_are_not_sent_on_a_listed_holiday(tmp_path):
+    holidays = tmp_path / "holidays.json"
+    holidays.write_text('["2026-11-23"]', encoding="utf-8")  # NOW is a Monday
+    gchat = FakeGChat()
+    result = asyncio.run(run_reminder_cycle(None, _settings(holidays_file=holidays),
+                                            FakeOpenProject(), gchat, now=NOW))
+    assert result == {"status": "skipped", "reason": "not a working day"}
+    assert gchat.cards == [] and gchat.texts == []
+
+
+@pytest.mark.usefixtures("cleanup")
+def test_reminders_still_run_on_a_normal_weekday(engine):
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _employee(s)
+        s.commit()
+    gchat = FakeGChat()
+    result = asyncio.run(run_reminder_cycle(factory, _settings(holidays_file=None),
+                                            FakeOpenProject(), gchat, now=NOW))
+    assert result["status"] == "ran"
+
+
 def test_employee_outside_the_pilot_is_not_served(session):
     _employee(session, chat="users/888")
     body = _handle(session, {"type": "MESSAGE", "space": {"name": "spaces/DM1", "spaceType": "DIRECT_MESSAGE"}, "user": {"name": "users/888"}, "message": {"text": "dsr"}})

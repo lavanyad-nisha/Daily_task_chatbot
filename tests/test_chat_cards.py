@@ -51,7 +51,7 @@ def test_card_status_dropdown_defaults_to_no_change():
 def test_card_without_tasks_says_so_and_has_no_submit_button():
     widgets = _widgets(_card([]))
     assert not any("buttonList" in w for w in widgets)
-    assert any("no overdue tasks and none due in the next 7 days" in w.get("textParagraph", {}).get("text", "")
+    assert any("no open tasks assigned to you" in w.get("textParagraph", {}).get("text", "")
                for w in widgets)
 
 
@@ -138,16 +138,18 @@ def test_a_malformed_token_is_refused_without_network():
         verify_chat_token("not-a-jwt", "https://example.test/chat")
 
 
-def test_card_names_tasks_missing_dates_by_id():
-    card = build_dsr_card(employee_name="Asha", dsr_date=DAY, status_choices=[],
-                          tasks=[CardTask(1, "Soon", "New", DAY, "DUE_SOON")],
-                          missing_dates=[CardTask(i, f"T{i}", "New") for i in range(1, 18)])
-    texts = [w["textParagraph"]["text"] for w in _widgets(card) if "textParagraph" in w]
-    note = next(t for t in texts if t.startswith("Missing dates"))
-    assert "17 of your open tasks have no start or due date" in note
-    assert all(f"#{i}</b>" in note for i in range(1, 18))  # every task is listed, none hidden
-    assert "more" not in note
-    assert "Tap a number to open the task" in note
+def test_card_groups_tasks_by_client_with_a_no_due_date_heading():
+    card = build_dsr_card(employee_name="Asha", dsr_date=DAY, status_choices=[], tasks=[
+        CardTask(1, "Old fix", "New", DAY, "OVERDUE", "GPL", "Phase 2"),
+        CardTask(2, "Spec", "New", None, "NO_DUE", "GPL"),
+        CardTask(3, "Login", "New", DAY, "DUE_SOON", "L&T"),
+    ])
+    sections = card["cardsV2"][0]["card"]["sections"]
+    assert [s.get("header") for s in sections[1:-1]] == ["GPL", None, "L&T"]  # the client heads its first section
+    headings = [s["widgets"][0]["textParagraph"]["text"] for s in sections[1:-1]]
+    assert ["Overdue" in headings[0], "No due date" in headings[1], "Due in the next" in headings[2]] == [True] * 3
+    rows = [w["decoratedText"]["text"] for s in sections for w in s["widgets"] if "decoratedText" in w]
+    assert "Old fix [Phase 2]" in rows[0]  # the sub-project is named beside the task
 
 
 def test_card_has_no_missing_dates_note_when_there_are_none():
@@ -174,20 +176,6 @@ def test_the_greeting_keeps_chat_s_own_text_colour():
     card = build_dsr_card(employee_name="Asha", dsr_date=date(2026, 11, 30), tasks=[], status_choices=[])
     greeting = card["cardsV2"][0]["card"]["sections"][0]["widgets"][0]["textParagraph"]["text"]
     assert greeting.startswith("Hi Asha") and "<font" not in greeting
-
-
-def test_missing_dates_numbers_link_to_the_openproject_task_page():
-    from datetime import date as _date
-
-    from daily_task_bot.domain.chat_cards import CardTask, build_dsr_card
-
-    card = build_dsr_card(employee_name="Asha", dsr_date=_date(2026, 11, 23), status_choices=[],
-                          tasks=[], missing_dates=[CardTask(2481, "Login <b>check</b>", "New")],
-                          openproject_url="https://openproject.example.org/")
-    note = next(w["textParagraph"]["text"] for w in _widgets(card)
-                if w.get("textParagraph", {}).get("text", "").startswith("Missing dates"))
-    assert '<a href="https://openproject.example.org/work_packages/2481"><b>#2481</b></a>' in note
-    assert "Login &lt;b&gt;check&lt;/b&gt;" in note  # the subject is escaped
 
 
 def test_zero_hours_means_the_task_was_not_worked_and_is_skipped():

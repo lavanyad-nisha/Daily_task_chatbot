@@ -35,6 +35,12 @@ class FakeOpenProject:
     async def get_statuses(self):
         return {}
 
+    def __init__(self):
+        self.changes: list = []
+
+    async def list_status_changes(self, user_id, day, timezone, statuses):
+        return self.changes
+
     async def get_work_package(self, wp_id, statuses=None):
         return WorkPackageDetail(id=wp_id, assignee_id=OP_USER, status_is_closed=False, status_id=7,
                                  lock_version=1, can_update=True, project_id=10)
@@ -229,3 +235,16 @@ def test_live_post_records_rule_based_when_the_ai_failed_for_that_summary(world)
     assert "Login UAT passed on staging." in chat.posts[0][1]
     row = world["session"].scalar(select(RoutedPost))
     assert row.ai_summaries == 0 and row.rule_based_summaries == 1
+
+
+@pytestmark_db
+def test_status_change_made_in_openproject_is_posted_with_the_dsr(world):
+    from daily_task_bot.clients.openproject import StatusChange
+    op = FakeOpenProject()
+    op.changes = [StatusChange(702, "Export", 10, "New", "Tested")]
+    chat = FakeChat()
+    report = asyncio.run(run_routing_cycle(world["factory"], _settings(dry_run=False), op, chat,
+                                           now=NOW_DUE, summarizer=None))
+    assert report["posted"] == 1
+    assert "#702: status changed in OpenProject from New to Tested" in chat.posts[0][1]
+    assert "#701: 2.00 h" in chat.posts[0][1]

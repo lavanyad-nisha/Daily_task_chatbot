@@ -4,12 +4,11 @@ Rules (see docs/BUSINESS_RULES.md, "Task eligibility and reminders"):
 - Completed tasks are never listed or updated: closed in OpenProject (Closed, Rejected), or a status
   in TaskRules.completed_status_ids (default Developed 8, Tested 10, Resolved 16, Passed 17).
 - Eligible: open and not completed. The assignee is checked by the caller.
-- Listed (TASKS, DSR card, UPDATE/STATUS numbers): eligible and has a due date that is either past
-  (OVERDUE section) or within the next TaskRules.window_days days counting today (DUE_SOON section).
-  Tasks with no due date, or due later, are not listed.
-- Missing dates: eligible but with no start date or no due date. These are named in a note under
-  TASKS and on the DSR card, so the person adds the dates in OpenProject.
-- Due for a reminder: eligible and due on that day (due date equals the day, Asia/Kolkata).
+- Listed (TASKS, DSR card, UPDATE/STATUS numbers): eligible and either past due (OVERDUE section),
+  due within the next TaskRules.window_days days counting today (DUE_SOON section), or with no due
+  date (NO_DUE section). Tasks due later than the window are not listed.
+- In the morning plan and the daily summary: eligible and due on or before that day (Asia/Kolkata),
+  or with no due date.
 
 Pure functions; no I/O.
 """
@@ -25,6 +24,7 @@ COMPLETED_STATUS_IDS = DEFAULT_COMPLETED_STATUS_IDS
 OVERDUE = "OVERDUE"
 NO_DATES = "NO DATES"
 DUE_SOON = "DUE_SOON"
+NO_DUE = "NO_DUE"
 DEFAULT_WINDOW_DAYS = 7
 
 
@@ -59,12 +59,15 @@ def is_eligible(wp: _Task, rules: TaskRules = DEFAULT_RULES) -> bool:
 
 
 def window_group(wp: _Task, day: date, rules: TaskRules = DEFAULT_RULES) -> str | None:
-    """OVERDUE (due before the day), DUE_SOON (due within the window), or None (not listed).
+    """OVERDUE (due before the day), DUE_SOON (due within the window), NO_DUE (no due date),
+    or None (not listed: completed, or due after the window).
 
-    Only the due date counts. A task with no due date is not listed.
+    Only the due date counts.
     """
-    if not is_eligible(wp, rules) or wp.due_date is None:
+    if not is_eligible(wp, rules):
         return None
+    if wp.due_date is None:
+        return NO_DUE
     if wp.due_date < day:
         return OVERDUE
     if wp.due_date < day + timedelta(days=rules.window_days):
@@ -72,14 +75,15 @@ def window_group(wp: _Task, day: date, rules: TaskRules = DEFAULT_RULES) -> str 
     return None
 
 
-def is_missing_dates(wp: _Task, rules: TaskRules = DEFAULT_RULES) -> bool:
-    """Eligible, but the start date or the due date is not set."""
-    return is_eligible(wp, rules) and (wp.start_date is None or wp.due_date is None)
-
-
 def is_due_by(wp: _Task, day: date, rules: TaskRules = DEFAULT_RULES) -> bool:
-    """Eligible and due on or before this day (due today or overdue). Used for reminders."""
+    """Eligible and due on or before this day (due today or overdue)."""
     return is_eligible(wp, rules) and wp.due_date is not None and wp.due_date <= day
+
+
+def is_in_plan(wp: _Task, day: date, rules: TaskRules = DEFAULT_RULES) -> bool:
+    """Eligible and either due on or before this day, or with no due date. Used for the morning
+    plan and the daily summary. Tasks due after this day are left out."""
+    return is_eligible(wp, rules) and (wp.due_date is None or wp.due_date <= day)
 
 
 def task_flag(wp: _Task, day: date) -> str | None:

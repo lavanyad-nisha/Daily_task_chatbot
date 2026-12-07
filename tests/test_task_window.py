@@ -1,14 +1,19 @@
 """Task eligibility and reminder rules (Phase A). Offline; no database or network.
 
 - Eligible for update: assigned to the employee and not completed, on any date.
-- Due for a reminder: eligible and due_date equals today (Asia/Kolkata).
+- In the morning plan: eligible and overdue, due today, or with no due date (Asia/Kolkata).
 """
 
 from datetime import date
 
 from daily_task_bot.config import Settings
 from daily_task_bot.domain.models import Employee, WorkPackage
-from daily_task_bot.domain.task_window import COMPLETED_STATUS_IDS, is_due_by, is_eligible
+from daily_task_bot.domain.task_window import (
+    COMPLETED_STATUS_IDS,
+    is_due_by,
+    is_eligible,
+    is_in_plan,
+)
 from daily_task_bot.services.chat_events import _validate_tasks, open_tasks_for
 
 TODAY = date(2026, 11, 24)
@@ -103,16 +108,17 @@ async def test_list_has_overdue_and_due_within_7_days_only():
         wp(1, due=date(2026, 11, 30)),                       # last day of the window: listed
         wp(2, start=date(2026, 12, 1), due=date(2026, 12, 9)),  # due after the window: hidden
         wp(3, due=date(2026, 11, 26), closed=True),          # closed: hidden
-        wp(4, start=None, due=None),                         # no dates: hidden
+        wp(4, start=None, due=None),                         # no due date: listed, last
         wp(5, due=date(2026, 11, 26), assignee=6),           # someone else: hidden
         wp(6, due=date(2026, 11, 26), status_id=10),         # completed: hidden
         wp(7, due=TODAY),                                    # due today: listed
         wp(8, start=date(2026, 7, 1), due=date(2026, 8, 1)),  # overdue: listed
-        wp(9, start=date(2026, 11, 1), due=None),            # start date only: hidden
+        wp(9, start=date(2026, 11, 1), due=None),            # start date only, no due date: listed, last
         wp(10, due=date(2026, 12, 1)),                       # one day after the window: hidden
     ]
     tasks = await open_tasks_for(FakeOpenProject(packages), employee(), Settings(), TODAY)
-    assert [(t.work_package_id, t.group) for t in tasks] == [(8, "OVERDUE"), (7, "DUE_SOON"), (1, "DUE_SOON")]
+    assert [(t.work_package_id, t.group) for t in tasks] == [
+        (8, "OVERDUE"), (7, "DUE_SOON"), (1, "DUE_SOON"), (4, "NO_DUE"), (9, "NO_DUE")]
 
 
 async def test_overdue_come_first_then_due_soon_each_by_due_date():
@@ -151,8 +157,8 @@ def test_tasks_reply_without_overdue_has_no_overdue_heading():
 def test_empty_tasks_reply_explains_the_rule():
     from daily_task_bot.services.chat_events import tasks_text
     text = tasks_text([], TODAY, 7)
-    assert "no overdue tasks and none due in the next 7 days" in text
-    assert "no due date are not listed" in text
+    assert "no open tasks assigned to you" in text
+    assert "has no due date" in text
 
 
 async def test_closing_a_task_removes_it_from_the_list():
@@ -196,52 +202,59 @@ async def test_submission_refuses_a_task_assigned_to_someone_else():
     assert problems == ["#1 is not assigned to you"]
 
 
-# ---- missing dates note ---------------------------------------------------------------------
+# ---- no due date, and grouping by client ---------------------------------------------------
 
-async def test_overview_names_open_tasks_missing_a_start_or_due_date():
+def test_task_without_due_date_is_in_the_plan():
+    assert is_in_plan(wp(1, start=None, due=None), TODAY)
+    assert is_in_plan(wp(2, due=TODAY), TODAY)
+    assert is_in_plan(wp(3, due=date(2026, 11, 20)), TODAY)  # overdue
+    assert not is_in_plan(wp(4, due=date(2026, 11, 30)), TODAY)  # due later
+    assert not is_in_plan(wp(5, due=None, closed=True), TODAY)  # closed
+    assert not is_in_plan(wp(6, due=None, status_id=10), TODAY)  # completed
+
+
+def wp_in(id_, project_id, project_name, **kw):
+    task = wp(id_, **kw)
+    return task.model_copy(update={"project_id": project_id, "project_name": project_name})
+
+
+async def test_overview_groups_by_client_and_names_the_sub_project():
+    from daily_task_bot.clients.openproject import ProjectRecord
     from daily_task_bot.services.chat_events import task_overview
+    from daily_task_bot.services.project_catalog import CATALOG
+    projects = [ProjectRecord(1, "GPL", None), ProjectRecord(2, "Phase 2", 1), ProjectRecord(3, "L&T", None)]
+
+    class Fake(FakeOpenProject):
+        async def list_projects(self):
+            return projects
+
+    CATALOG._projects = None  # a fresh catalog for this test
     packages = [
-        wp(1, due=TODAY),                                    # listed
-        wp(2, start=None, due=None),                         # no dates: missing
-        wp(3, start=date(2026, 11, 1), due=None),            # no due date: missing
-        wp(4, start=None, due=None, status_id=10),           # completed: neither
-        wp(5, start=None, due=None, assignee=6),             # someone else: neither
-        wp(6, start=date(2026, 12, 1), due=date(2026, 12, 9)),  # dated, due later: neither
-        wp(7, start=None, due=date(2026, 11, 26)),           # due soon, no start: listed only
+        wp_in(10, 3, "L&T", due=TODAY),
+        wp_in(11, 2, "Phase 2", due=date(2026, 11, 20)),
+        wp_in(12, 1, "GPL", due=None),
+        wp_in(13, 1, "GPL", due=TODAY),
     ]
-    overview = await task_overview(FakeOpenProject(packages), employee(), Settings(), TODAY)
-    assert [t.work_package_id for t in overview.listed] == [1, 7]
-    assert [t.work_package_id for t in overview.missing_dates] == [2, 3]
+    try:
+        overview = await task_overview(Fake(packages), employee(), Settings(), TODAY)
+    finally:
+        CATALOG._projects = None
+    assert [(t.client, t.work_package_id, t.group, t.sub_project) for t in overview.listed] == [
+        ("GPL", 11, "OVERDUE", "Phase 2"), ("GPL", 13, "DUE_SOON", None), ("GPL", 12, "NO_DUE", None),
+        ("L&T", 10, "DUE_SOON", None)]
 
 
-def test_tasks_reply_ends_with_the_missing_dates_note():
+def test_tasks_reply_groups_by_client_with_a_no_due_date_section():
     from daily_task_bot.domain.chat_cards import CardTask
     from daily_task_bot.services.chat_events import tasks_text
-    text = tasks_text([CardTask(7, "Login UAT", "In progress", TODAY, "DUE_SOON")], TODAY, 7,
-                      [CardTask(2, "Old story", "Test failed")])
-    assert text.endswith("\n\nMissing dates: 1 of your open task has no start or due date in OpenProject, "
-                         "so it is not listed. Please add both dates in OpenProject:\n"
-                         "- #2 Old story (Test failed)")
-
-
-def test_missing_dates_note_lists_every_task_with_its_link():
-    from daily_task_bot.domain.chat_cards import CardTask
-    from daily_task_bot.services.chat_events import missing_dates_note
-    tasks = [CardTask(i, f"T{i}", "New") for i in range(1, 14)]
-    note = missing_dates_note(tasks, "https://openproject.example.org/")
-    assert note.startswith("Missing dates: 13 of your open tasks have")
-    assert "- #13 T13 (New) https://openproject.example.org/work_packages/13" in note  # every task, with a link
-    assert "more" not in note
-
-
-def test_no_note_when_every_task_has_dates():
-    from daily_task_bot.services.chat_events import missing_dates_note, tasks_text
-    assert missing_dates_note([]) is None
-    assert "Missing dates" not in tasks_text([], TODAY, 7, [])
-
-
-def test_note_still_shows_when_nothing_is_listed():
-    from daily_task_bot.domain.chat_cards import CardTask
-    from daily_task_bot.services.chat_events import tasks_text
-    text = tasks_text([], TODAY, 7, [CardTask(2, "Old story", "New")])
-    assert text.startswith("You have no overdue tasks") and "- #2 Old story (New)" in text
+    text = tasks_text([
+        CardTask(11, "Old fix", "On hold", date(2026, 11, 20), "OVERDUE", "GPL", "Phase 2"),
+        CardTask(12, "Spec", "New", None, "NO_DUE", "GPL"),
+        CardTask(10, "Login", "In progress", TODAY, "DUE_SOON", "L&T"),
+    ], TODAY, 7)
+    assert text.split(chr(10)) == [
+        "Your tasks:", "", "*GPL*", "",
+        "Overdue:", "1. #11 Old fix [Phase 2] (On hold, due 20 Nov)", "",
+        "No due date:", "2. #12 Spec (New, no due date)", "",
+        "*L&T*", "",
+        "Due in the next 7 days (24 Nov - 30 Nov):", "3. #10 Login (In progress, due 24 Nov)"]

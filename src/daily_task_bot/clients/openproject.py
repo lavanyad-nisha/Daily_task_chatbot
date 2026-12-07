@@ -5,9 +5,11 @@ and the API key as the password, as documented by OpenProject.
 """
 
 import json
+import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -121,6 +123,49 @@ class WorkPackageDetail:
     start_date: date | None = None
     due_date: date | None = None
     project_id: int | None = None
+
+
+@dataclass(frozen=True)
+class StatusChange:
+    """A status change someone made directly in OpenProject, for one work package on one day."""
+
+    work_package_id: int
+    subject: str
+    project_id: int | None
+    from_status: str
+    to_status: str
+
+
+# OpenProject writes the change as text in the activity details. Verified on the live instance
+# (English): "Status changed from In progress to Closed". The first activity says "Status set to ...".
+_STATUS_CHANGED = re.compile(r"^Status changed from (.+?) to (.+)$")
+
+
+def status_changes_by_user(activities: list[dict[str, Any]], user_id: int, day: date,
+                           timezone: str) -> tuple[str, str] | None:
+    """(first old status, last new status) for the changes this user made on this local day, or None.
+
+    A task changed twice in a day gives one pair. A change that ends where it began gives None.
+    """
+    tz = ZoneInfo(timezone)
+    found: list[tuple[datetime, str, str]] = []
+    for activity in activities:
+        who = _id_from_href(((activity.get("_links") or {}).get("user") or {}).get("href"))
+        created = activity.get("createdAt")
+        if who != user_id or not created:
+            continue
+        at = datetime.fromisoformat(created).astimezone(tz)
+        if at.date() != day:
+            continue
+        for detail in activity.get("details") or []:
+            match = _STATUS_CHANGED.match(str(detail.get("raw") or ""))
+            if match:
+                found.append((at, match.group(1), match.group(2)))
+    if not found:
+        return None
+    found.sort(key=lambda item: item[0])
+    first, last = found[0][1], found[-1][2]
+    return None if first == last else (first, last)
 
 
 @dataclass(frozen=True)
@@ -316,6 +361,46 @@ class OpenProjectClient:
                 break
             page += 1
         return [wp for wp in results if not wp.status_is_closed]
+
+    async def list_status_changes(self, user_id: int, day: date, timezone: str,
+                                  statuses: dict[int, Status]) -> list[StatusChange]:
+        """Status changes this user made directly in OpenProject on this local day. Read-only.
+
+        Looks at the user's assigned work packages (any status, closed ones too) that were updated around
+        that day, and reads each one's activity. Changes made through the bot use the bot's own account, so
+        they are not counted here.
+        """
+        filters = [
+            {"assignee": {"operator": "=", "values": [str(user_id)]}},
+            {"updatedAt": {"operator": "<>d", "values": [(day - timedelta(days=1)).isoformat(),
+                                                        (day + timedelta(days=1)).isoformat()]}},
+        ]
+        packages: list[WorkPackage] = []
+        page = 1
+        while True:
+            data = await self._get("/api/v3/work_packages", params={
+                "filters": json.dumps(filters), "pageSize": PAGE_SIZE, "offset": page})
+            elements = data.get("_embedded", {}).get("elements", [])
+            packages.extend(self._to_work_package(e, statuses) for e in elements)
+            if not elements or page * PAGE_SIZE >= data.get("total", 0):
+                break
+            page += 1
+        changes: list[StatusChange] = []
+        for wp in packages:
+            activities: list[dict[str, Any]] = []
+            page = 1
+            while True:
+                data = await self._get(f"/api/v3/work_packages/{wp.id}/activities",
+                                       params={"pageSize": PAGE_SIZE, "offset": page})
+                elements = data.get("_embedded", {}).get("elements", [])
+                activities.extend(elements)
+                if not elements or page * PAGE_SIZE >= data.get("total", 0):
+                    break
+                page += 1
+            pair = status_changes_by_user(activities, user_id, day, timezone)
+            if pair is not None:
+                changes.append(StatusChange(wp.id, wp.subject, wp.project_id, pair[0], pair[1]))
+        return changes
 
     @staticmethod
     def _to_work_package(element: dict[str, Any], statuses: dict[int, Status]) -> WorkPackage:

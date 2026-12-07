@@ -41,10 +41,13 @@ class CardTask:
     subject: str
     status_name: str
     due_date: date | None = None
-    group: str | None = None  # "OVERDUE" or "DUE_SOON" (task_window); None = one plain list
+    group: str | None = None  # "OVERDUE", "DUE_SOON" or "NO_DUE" (task_window); None = one plain list
+    client: str | None = None  # the top-level project (for example GPL); None = not grouped by client
+    sub_project: str | None = None  # the task's own project when it sits under the client
 
 
 OVERDUE_HEADER = "Overdue"
+NO_DUE_HEADER = "No due date"
 
 
 def due_label(day: date | None) -> str:
@@ -57,37 +60,42 @@ def due_soon_header(window_days: int) -> str:
 
 def task_sections(tasks: list[CardTask], soon_header: str = "Due soon"
                   ) -> list[tuple[str | None, list[CardTask]]]:
-    """Group tasks for display, keeping their order: overdue first, then due soon.
+    """Group tasks for display, keeping their order: overdue, then due soon, then no due date.
 
     Tasks without a group come back as one section with no header.
     """
     overdue = [t for t in tasks if t.group == "OVERDUE"]
     soon = [t for t in tasks if t.group == "DUE_SOON"]
-    other = [t for t in tasks if t.group not in ("OVERDUE", "DUE_SOON")]
+    no_due = [t for t in tasks if t.group == "NO_DUE"]
+    other = [t for t in tasks if t.group not in ("OVERDUE", "DUE_SOON", "NO_DUE")]
     sections: list[tuple[str | None, list[CardTask]]] = []
     if overdue:
         sections.append((OVERDUE_HEADER, overdue))
     if soon:
         sections.append((soon_header, soon))
+    if no_due:
+        sections.append((NO_DUE_HEADER, no_due))
     if other:
         sections.append((None, other))
     return sections
 
 
+def client_sections(tasks: list[CardTask], soon_header: str = "Due soon"
+                    ) -> list[tuple[str | None, list[tuple[str | None, list[CardTask]]]]]:
+    """Tasks grouped by client in order of first appearance, each split into its date sections."""
+    clients: dict[str | None, list[CardTask]] = {}
+    for task in tasks:
+        clients.setdefault(task.client, []).append(task)
+    return [(client, task_sections(group, soon_header)) for client, group in clients.items()]
+
+
+def task_title(task: CardTask) -> str:
+    """The task name, with its sub-project in brackets when it has one."""
+    return f"{task.subject} [{task.sub_project}]" if task.sub_project else task.subject
 @dataclass(frozen=True)
 class StatusChoice:
     status_id: int
     name: str
-
-
-def _task_link(task: "CardTask", openproject_url: str | None) -> str:
-    """One missing-dates row: the task number (a link to OpenProject when its address is known), then its name."""
-    label = f"<b>#{task.work_package_id}</b>"
-    if openproject_url:
-        href = html.escape(f"{openproject_url.rstrip('/')}/work_packages/{task.work_package_id}", quote=True)
-        label = f'<a href="{href}">{label}</a>'
-    status = f'<font color="{COLOR_NOTE}">({_styled(task.status_name)})</font>'
-    return f"{label} {_styled(task.subject)} {status}"
 
 
 def _text(value: str) -> dict[str, Any]:
@@ -127,56 +135,53 @@ def closed_form(message: str) -> dict[str, Any]:
 
 def build_dsr_card(
     *, employee_name: str, dsr_date: date, tasks: list[CardTask], status_choices: list[StatusChoice],
-    window_days: int = 7, missing_dates: list[CardTask] | None = None,
-    prefill: dict[int, dict[str, str | None]] | None = None,
+    window_days: int = 7, prefill: dict[int, dict[str, str | None]] | None = None,
     openproject_url: str | None = None,
 ) -> dict[str, Any]:
     """A cardsV2 message asking for today's DSR. Returns the message body.
 
-    Overdue tasks and tasks due soon get their own card sections, each with a header.
+    Tasks are grouped by client (for example GPL, L&T). Under each client, overdue tasks, tasks due
+    soon and tasks with no due date get their own headings. Tasks with no due date can be updated too.
     """
     intro: list[dict[str, Any]] = [_styled_text(
         f"Hi {employee_name}, please submit your work for {dsr_date.isoformat()}. "
         "Leave hours blank for tasks you did not work on."
     )]
     if not tasks:
-        intro.append(_text(f"You have no overdue tasks and none due in the next {window_days} days."))
-    if missing_dates:
-        count = len(missing_dates)
-        rows = [_task_link(t, openproject_url) for t in missing_dates]  # every task, none hidden
-        intro.append(_text(
-            f"Missing dates: {count} of your open {'task has' if count == 1 else 'tasks have'} no start or due "
-            f"date, so {'it is' if count == 1 else 'they are'} not on this form. "
-            "Please add both dates in OpenProject. Tap a number to open the task:<br>"
-            + "<br>".join(rows)))
+        intro.append(_text("You have no open tasks assigned to you."))
     sections: list[dict[str, Any]] = [{"widgets": intro}]
     prefill = prefill or {}
-    for header, group in task_sections(tasks, due_soon_header(window_days)):
-        widgets: list[dict[str, Any]] = []
-        for task in group:
-            wp = task.work_package_id
-            saved = prefill.get(wp, {})
-            saved_status = saved.get("status")
-            choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
-                {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
-                for c in status_choices
-            ]
-            detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
-            text = _styled(task.subject, bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
-            widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": text}})
-            widgets.append({"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE",
-                                                     saved.get("hours"))})
-            widgets.append({"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE",
-                                                     saved.get("work"))})
-            widgets.append({"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE",
-                                                     saved.get("remaining"))})
-            widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
-                                               "type": "DROPDOWN", "items": choice_items}})
-        section: dict[str, Any] = {"widgets": widgets}
-        if header:  # a coloured heading inside the section, which Chat renders as formatted text
-            colour = COLOR_OVERDUE if header == OVERDUE_HEADER else COLOR_SOON
-            widgets.insert(0, _styled_text(header, colour, bold=True))
-        sections.append(section)
+    for client, date_sections in client_sections(tasks, due_soon_header(window_days)):
+        first = True
+        for header, group in date_sections:
+            widgets: list[dict[str, Any]] = []
+            for task in group:
+                wp = task.work_package_id
+                saved = prefill.get(wp, {})
+                saved_status = saved.get("status")
+                choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
+                    {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
+                    for c in status_choices
+                ]
+                detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
+                text = _styled(task_title(task), bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
+                widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": text}})
+                widgets.append({"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE",
+                                                         saved.get("hours"))})
+                widgets.append({"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE",
+                                                         saved.get("work"))})
+                widgets.append({"textInput": _text_input(remaining_field(wp), "Remaining work", "MULTIPLE_LINE",
+                                                         saved.get("remaining"))})
+                widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
+                                                   "type": "DROPDOWN", "items": choice_items}})
+            section: dict[str, Any] = {"widgets": widgets}
+            if client and first:  # the client name heads the first section of its tasks
+                section["header"] = client
+            first = False
+            if header:  # a coloured heading inside the section, which Chat renders as formatted text
+                colour = {OVERDUE_HEADER: COLOR_OVERDUE, NO_DUE_HEADER: COLOR_NOTE}.get(header, COLOR_SOON)
+                widgets.insert(0, _styled_text(header, colour, bold=True))
+            sections.append(section)
     if tasks:
         sections.append({"widgets": [{"buttonList": {"buttons": [{
             "text": "Submit DSR",
@@ -349,8 +354,8 @@ def build_task_form_card(
         _styled_text(f"Hi {employee_name}, update this task for {dsr_date.isoformat()}. "
                      "Leave a box blank to keep what is already saved."),  # no colour: readable on both themes
         {"decoratedText": {"topLabel": f"#{wp}",
-                           "text": _styled(task.subject, bold=True) + " " + _styled(f"({task.status_name})",
-                                                                                    COLOR_NOTE)}},
+                           "text": _styled(task_title(task), bold=True) + " " + _styled(f"({task.status_name})",
+                                                                                        COLOR_NOTE)}},
         *([_text('<a href="' + html.escape(f"{openproject_url.rstrip('/')}/work_packages/{wp}", quote=True)
                  + '">Open in OpenProject</a>')] if openproject_url else []),
         {"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE", saved.get("hours"))},

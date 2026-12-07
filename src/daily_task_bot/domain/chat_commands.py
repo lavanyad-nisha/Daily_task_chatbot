@@ -98,7 +98,8 @@ def _is_clock_time(value: str) -> bool:
 
 
 def _task_number(value: str) -> int | None:
-    return int(value) if value.isdigit() and int(value) >= 1 else None
+    digits = value[1:] if value.startswith("#") else value  # accept "#3102" as well as "3102"
+    return int(digits) if digits.isdigit() and int(digits) >= 1 else None
 
 
 def _hours(value: str) -> Decimal | None:

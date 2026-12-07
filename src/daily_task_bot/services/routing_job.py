@@ -10,7 +10,10 @@
 """
 
 import asyncio
+import logging
+from dataclasses import replace
 from datetime import datetime, time
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -30,6 +33,8 @@ from daily_task_bot.services.summarizer import (
     make_haiku_summarizer,
     summarize,
 )
+
+log = logging.getLogger("daily_task_bot.routing")
 
 SUMMARY_TIMEOUT_SECONDS = AI_TIMEOUT_SECONDS  # one slow AI call must not hold up the background loop
 
@@ -85,6 +90,35 @@ async def _lines_for(session: Session, op_client: Any, employee: Employee, day, 
     return lines
 
 
+def _change_text(change: Any) -> str:
+    return f"status changed in OpenProject from {change.from_status} to {change.to_status}"
+
+
+def merge_status_changes(lines: list[PreviewLine], changes: list[Any]) -> list[PreviewLine]:
+    """DSR lines, with a note on those whose status was also changed in OpenProject, plus one line for
+    each changed task that is not in the DSR. Each task appears once."""
+    by_task = {change.work_package_id: change for change in changes}
+    merged = [replace(line, status_note=_change_text(by_task[line.work_package_id]))
+              if line.work_package_id in by_task else line for line in lines]
+    in_dsr = {line.work_package_id for line in lines}
+    merged += [PreviewLine(change.work_package_id, change.project_id, Decimal(0), _change_text(change),
+                           external=True)
+               for change in changes if change.work_package_id not in in_dsr]
+    return merged
+
+
+async def status_changes_for(op_client: Any, settings: Settings, employee: Employee, day,
+                             statuses) -> list[Any]:
+    """Status changes the employee made directly in OpenProject that day. [] when they cannot be read:
+    the DSR posts must not depend on it."""
+    try:
+        return await op_client.list_status_changes(employee.openproject_user_id, day, settings.timezone,
+                                                   statuses)
+    except Exception as exc:  # read-only extra; the DSR entries are still posted
+        log.warning("OpenProject status changes unavailable: %s", type(exc).__name__)
+        return []
+
+
 async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, op_client: Any, gchat: Any,
                             *, now: datetime, summarizer: Any | None) -> dict[str, Any]:
     day = local_today(settings, now)
@@ -109,6 +143,13 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
         routes = load_routes(session)
         for employee in employees:
             lines = await _lines_for(session, op_client, employee, day, statuses)
+            already_posted_today = session.scalar(select(RoutedPost.id).where(
+                RoutedPost.employee_id == employee.id, RoutedPost.post_date == day).limit(1)) is not None
+            if not already_posted_today:
+                # Changes made in OpenProject itself go out with the first post of the day. Once the
+                # employee has a post today, later cycles do not re-read OpenProject for them.
+                lines = merge_status_changes(
+                    lines, await status_changes_for(op_client, settings, employee, day, statuses))
             if not lines:
                 report["skipped"] += 1
                 continue
@@ -128,7 +169,7 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
             summaries = {}
             method_of = {}
             for line in lines:
-                if line.work_package_id in pending_ids:
+                if line.work_package_id in pending_ids and not line.external:
                     # AI first for each summary; a failed one falls back to rule-based on its own.
                     # The SDK call is blocking; run it in a thread so the web server keeps answering.
                     result = await asyncio.to_thread(summarize, line.work_done, summarizer)
@@ -148,9 +189,10 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
                 if action == "posted":
                     tasks = outcome.get("tasks") or []
                     ai_count = sum(1 for wp in tasks if method_of.get(wp) == AI_METHOD)
+                    summarised = sum(1 for wp in tasks if wp in method_of)
                     session.add(RoutedPost(employee_id=employee.id, space_id=outcome["space"],
                                            post_date=day, message_name=outcome.get("message"),
-                                           ai_summaries=ai_count, rule_based_summaries=len(tasks) - ai_count))
+                                           ai_summaries=ai_count, rule_based_summaries=summarised - ai_count))
                     report["posted"] += 1
                 elif action == "would_post":
                     report["would_post"] += 1

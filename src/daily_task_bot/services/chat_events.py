@@ -31,19 +31,21 @@ from daily_task_bot.domain.chat_cards import (
     build_dsr_card,
     build_task_form_card,
     build_update_card,
+    client_sections,
     closed_form,
     due_label,
     parse_dsr_form,
     parse_update_form,
-    task_sections,
+    task_title,
 )
 from daily_task_bot.domain.chat_commands import HELP_TEXT, parse_command
 from daily_task_bot.domain.task_window import (
+    DUE_SOON,
+    NO_DUE,
     OVERDUE,
     TaskRules,
     is_completed,
     is_eligible,
-    is_missing_dates,
     window_group,
 )
 from daily_task_bot.services.dsr_preview import PreviewLine, build_preview_text
@@ -54,7 +56,13 @@ from daily_task_bot.services.dsr_updates import (
     changed_rows,
 )
 from daily_task_bot.services.openproject_time_sync import push_status_now
-from daily_task_bot.services.project_catalog import CATALOG, descendants, find_by_id, find_by_name
+from daily_task_bot.services.project_catalog import (
+    CATALOG,
+    client_and_sub,
+    descendants,
+    find_by_id,
+    find_by_name,
+)
 from daily_task_bot.services.routing_sync import load_routes, roles_by_project
 from daily_task_bot.services.routing_targets import load_projects, resolve_project_spaces
 from daily_task_bot.services.space_links import (
@@ -130,35 +138,38 @@ def find_employee(session: Session, event: dict[str, Any]) -> Employee | None:
 
 @dataclass(frozen=True)
 class TaskOverview:
-    listed: list[CardTask]  # overdue, then due soon; the numbers TASKS, UPDATE and STATUS use
-    missing_dates: list[CardTask]  # open tasks not listed because a start or due date is not set
+    listed: list[CardTask]  # by client, then overdue, due soon, no due date; the numbers TASKS, UPDATE, STATUS use
     all_open: list[CardTask] = field(default_factory=list)  # every open task of the person, by ID
 
 
-async def task_overview(op_client: Any, employee: Employee, settings: Settings, today: date) -> TaskOverview:
-    """The employee's open tasks, split into the listed ones and the ones that need dates.
+_GROUP_ORDER = {OVERDUE: 0, DUE_SOON: 1, NO_DUE: 2}
 
-    Listed: overdue or due within the window (task_window_days, counting today), overdue first, then
-    due soon; each by due date, then ID. Missing dates: open tasks not listed whose start or due date
-    is not set, by ID. Tasks due after the window (with both dates set) are in neither list.
+
+async def task_overview(op_client: Any, employee: Employee, settings: Settings, today: date) -> TaskOverview:
+    """The employee's open tasks, grouped by client.
+
+    Listed: overdue, due within the window (task_window_days, counting today), or with no due date.
+    Tasks due after the window are not listed. Order: client name, then overdue, due soon, no due date;
+    each by due date, then ID. Each task carries its client (the top-level project) and its sub-project.
     """
     statuses = await op_client.get_statuses()
     packages = await op_client.get_open_work_packages(
         statuses, settings.openproject_project_ids or None, assignee_id=employee.openproject_user_id,
     )
+    projects = await load_projects(op_client)
     rules = TaskRules.from_settings(settings)
     mine = [wp for wp in packages if wp.assignee_id == employee.openproject_user_id]
-    grouped = [(window_group(wp, today, rules), wp) for wp in mine]
-    listed = sorted(((g, wp) for g, wp in grouped if g is not None),
-                    key=lambda gw: (gw[0] != OVERDUE, gw[1].due_date, gw[1].id))
-    listed_ids = {wp.id for _, wp in listed}
-    undated = sorted((wp for wp in mine if wp.id not in listed_ids and is_missing_dates(wp, rules)),
-                     key=lambda wp: wp.id)
+
+    def card(wp, group=None) -> CardTask:
+        client, sub = client_and_sub(projects, wp.project_id, wp.project_name)
+        return CardTask(wp.id, wp.subject, wp.status_name, wp.due_date, group, client, sub)
+
+    listed = [card(wp, g) for wp in mine if (g := window_group(wp, today, rules)) is not None]
+    listed.sort(key=lambda t: ((t.client or "").casefold(), _GROUP_ORDER[t.group],
+                               t.due_date or date.max, t.work_package_id))
     return TaskOverview(
-        listed=[CardTask(wp.id, wp.subject, wp.status_name, wp.due_date, g) for g, wp in listed],
-        missing_dates=[CardTask(wp.id, wp.subject, wp.status_name) for wp in undated],
-        all_open=[CardTask(wp.id, wp.subject, wp.status_name, wp.due_date)
-                  for wp in sorted(mine, key=lambda w: w.id) if is_eligible(wp, rules)],
+        listed=listed,
+        all_open=[card(wp) for wp in sorted(mine, key=lambda w: w.id) if is_eligible(wp, rules)],
     )
 
 
@@ -167,53 +178,31 @@ async def open_tasks_for(op_client: Any, employee: Employee, settings: Settings,
     return (await task_overview(op_client, employee, settings, today)).listed
 
 
-def missing_dates_note(tasks: list[CardTask], openproject_url: str | None = None) -> str | None:
-    """A note naming every open task with no start or due date. None when there are none.
-
-    Each task ends with its OpenProject address. Chat turns a plain web address into a link.
-    """
-    if not tasks:
-        return None
-    count = len(tasks)
-    noun = "task has" if count == 1 else "tasks have"
-    lines = [(f"Missing dates: {count} of your open {noun} no start or due date in OpenProject, so "
-              f"{'it is' if count == 1 else 'they are'} not listed. Please add both dates in OpenProject:")]
-    base = openproject_url.rstrip("/") if openproject_url else None
-    for t in tasks:
-        link = f" {base}/work_packages/{t.work_package_id}" if base else ""
-        lines.append(f"- #{t.work_package_id} {t.subject} ({t.status_name}){link}")
-    return "\n".join(lines)
-
-
 def _day(value: date) -> str:
     return f"{value.day} {value.strftime('%b')}"
 
 
-def tasks_text(tasks: list[CardTask], today: date, window_days: int,
-               missing_dates: list[CardTask] | None = None, openproject_url: str | None = None) -> str:
-    """The TASKS reply: an Overdue section, then a Due soon section, numbered straight through,
-    then a note naming open tasks that are not listed because they have no start or due date."""
-    note = missing_dates_note(missing_dates or [], openproject_url)
-    body = _listed_text(tasks, today, window_days)
-    return f"{body}\n\n{note}" if note else body
-
-
-def _listed_text(tasks: list[CardTask], today: date, window_days: int) -> str:
+def tasks_text(tasks: list[CardTask], today: date, window_days: int) -> str:
+    """The TASKS reply: grouped by client; under each client an Overdue, a Due soon and a No due date
+    section, numbered straight through."""
     if not tasks:
-        return (f"You have no overdue tasks and none due in the next {window_days} days. A task is listed "
-                "when it is assigned to you in OpenProject, not completed, and its due date is past or within "
-                f"the next {window_days} days. Tasks with no due date are not listed.")
+        return ("You have no open tasks assigned to you. A task is listed when it is assigned to you in "
+                "OpenProject and not completed, and it is overdue, due within the next "
+                f"{window_days} days, or has no due date.")
     last = today + timedelta(days=window_days - 1)
     soon_header = f"Due in the next {window_days} days ({_day(today)} - {_day(last)})"
     blocks: list[str] = []
     number = 0
-    for header, group in task_sections(tasks, soon_header):
-        lines = [f"{header}:"] if header else []
-        for task in group:
-            number += 1
-            lines.append(f"{number}. #{task.work_package_id} {task.subject} "
-                         f"({task.status_name}, {due_label(task.due_date)})")
-        blocks.append("\n".join(lines))
+    for client, date_sections in client_sections(tasks, soon_header):
+        if client:
+            blocks.append(f"*{client}*")
+        for header, group in date_sections:
+            lines = [f"{header}:"] if header else []
+            for task in group:
+                number += 1
+                lines.append(f"{number}. #{task.work_package_id} {task_title(task)} "
+                             f"({task.status_name}, {due_label(task.due_date)})")
+            blocks.append("\n".join(lines))
     return "Your tasks:\n\n" + "\n\n".join(blocks)
 
 
@@ -268,7 +257,6 @@ async def dsr_card_for(session: Session, op_client: Any, settings: Settings, emp
         tasks=overview.listed,
         status_choices=await status_choices_for(op_client, settings),
         window_days=settings.task_window_days,
-        missing_dates=overview.missing_dates,
         prefill=prefill_for(session, employee, today),
         openproject_url=settings.openproject_base_url,
     )
@@ -655,8 +643,7 @@ async def handle_chat_event(
             return _text(await preview_text_for(session, op_client, employee, today))
         if command.name == "TASKS":
             overview = await task_overview(op_client, employee, settings, today)
-            return _text(tasks_text(overview.listed, today, settings.task_window_days, overview.missing_dates,
-                                    settings.openproject_base_url))
+            return _text(tasks_text(overview.listed, today, settings.task_window_days))
         overview = await task_overview(op_client, employee, settings, today)
         if command.name == "UPDATE_FORM":
             chosen = _task_by_number(overview, command.args["task"])

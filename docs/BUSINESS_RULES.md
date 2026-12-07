@@ -43,19 +43,23 @@ Two rules, with different scopes:
 2. Its assignee is that employee's OpenProject user ID.
 3. It belongs to a project in `DTB_OPENPROJECT_PROJECT_IDS`, when that list is set.
 
-**Listed (DSR card, `TASKS`, and the numbers `UPDATE` and `STATUS` use).** An eligible task is listed
-only when it has a due date that is either:
-- before today: shown under **Overdue**, or
-- today or within the next 7 days counting today (`DTB_TASK_WINDOW_DAYS`, default 7): shown under
-  **Due in the next 7 days**.
+**Listed (DSR card, `TASKS`, and the numbers `UPDATE` and `STATUS` use).** An eligible task is listed when it is:
+- overdue (due before today), shown under **Overdue**, or
+- due today or within the next 7 days counting today (`DTB_TASK_WINDOW_DAYS`, default 7), shown under
+  **Due in the next 7 days**, or
+- has no due date, shown under **No due date**. These tasks can be updated like any other.
 
-Tasks with no due date, or due after the window, are not listed. Start dates are ignored. Overdue tasks
-come first, then due-soon tasks, each by due date and then ID; the numbers run straight through both
-sections. The DSR card shows the same two sections.
+Tasks due after the window are not listed. Start dates are ignored.
 
-**Due for a reminder (morning plan and daily summary).** A task is listed in the morning plan only when it
-is eligible (open and not completed) and its due date is today or earlier, in `Asia/Kolkata`. Overdue open
-tasks stay listed until they are completed. Tasks due after today are not listed. Start dates are ignored.
+**Grouped by client.** Every list (morning plan, `TASKS`, the DSR card) is grouped by client first: the
+top-level OpenProject project above the task (for example GPL, L&T). Under each client the sections run
+Overdue, Due soon (Due today in the morning plan), No due date, each by due date and then ID. A task in a
+sub-project shows the sub-project in brackets beside its name. The numbers run straight through all
+groups, in the order shown. If the project list cannot be read, the task's own project name is the client.
+
+**Morning plan and daily summary.** A task is listed when it is eligible (open and not completed) and is
+overdue, due today (`Asia/Kolkata`), or has no due date. Overdue and undated tasks stay listed until they
+are completed. Tasks due after today are not listed.
 
 **Status and the next day.** The DSR status dropdown decides whether a task carries over:
 - **New, Confirmed, In progress, In testing, Test failed, On hold:** still open, so the task stays on the next day's list.
@@ -63,17 +67,10 @@ tasks stay listed until they are completed. Tasks due after today are not listed
 - **Closed, Rejected:** closed in OpenProject, so the task is not listed again.
 
 **Submission check:** a DSR entry is refused only if its task is closed, completed, or not assigned to
-the employee. Future-dated and overdue tasks are accepted.
+the employee. Future-dated, overdue and undated tasks are accepted.
 
-Tasks without a due date are not reminded or listed. To get one onto the list, set its due date in
-OpenProject.
-
-**Missing dates note.** `TASKS` ends with a note naming the person's open, not-completed tasks that are
-not listed because their start or due date is not set (up to 10 by name, then a count). The DSR card
-shows the same note with task IDs (up to 15). The bot does not send separate reminders for this.
-
-The earlier settings `DTB_SHOW_OVERDUE_TASKS` and `DTB_SHOW_UNDATED_TASKS` were removed. The morning
-plan and the daily summary (`daily_run.py`) list open tasks due today or overdue.
+The earlier settings `DTB_SHOW_OVERDUE_TASKS` and `DTB_SHOW_UNDATED_TASKS` were removed, and so was the
+"Missing dates" note: tasks with no dates are now simply listed under **No due date**.
 
 Note: earlier the code deliberately ignored OpenProject dates as stale (`API_MAPPINGS.md`,
 `models.py`). Start and due dates are now used. Percentage done and estimates are still not used.
@@ -127,6 +124,15 @@ and NEW-then-seen cases.
   or more spaces is `ambiguous`. Neither is guessed.
 - **Flagged entries are held for review.** They do not stop routed entries.
 - **`PREVIEW` shows the routing** of today's saved entries, grouped by space. It sends nothing.
+- **Changes made in OpenProject count too.** When an employee changes a task's status directly in OpenProject
+  (not through Chat), the evening post includes it: `#2232: status changed in OpenProject from On hold to
+  Tested`, routed like any DSR entry. A task that is also in the DSR shows once, with the change in brackets
+  after its text. An employee with only such changes and no DSR still gets a post. The bot reads each assigned
+  task updated that day (closed ones too) and its activity, and keeps only status changes made by that
+  employee on that local day. Changes made through the bot use the bot's own account, so they are not counted
+  twice. Two changes in one day show as one (first status to last); a change that ends where it began is
+  left out. Read from the activity text ("Status changed from X to Y", English, verified live). These changes
+  go out with the employee's first post of the day: later changes are not posted again.
 - Daily project posts run after 20:30 local time (`DTB_ROUTED_POST_TIME`, default `20:30`), because employees work until 20:30. They run in the background loop, and a post made earlier is never repeated.
 - Posting is still as the bot. Posting as the employee is not built.
 

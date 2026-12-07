@@ -16,13 +16,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from daily_task_bot.config import Settings
 from daily_task_bot.db.models import DsrSubmission, Employee, ReminderSent
-from daily_task_bot.domain.task_window import TaskRules, is_due_by
+from daily_task_bot.domain.leave import is_working_day
+from daily_task_bot.domain.task_window import TaskRules, is_in_plan
 from daily_task_bot.services.chat_events import dsr_card_for, local_today
+from daily_task_bot.services.loaders import load_holidays
 from daily_task_bot.services.next_day import (
     build_next_day_plan,
     load_previous_entries,
     render_next_day_plan,
 )
+from daily_task_bot.services.routing_targets import load_projects
 
 
 def _clock(value: str) -> time:
@@ -56,19 +59,20 @@ async def _send_to(gchat: Any, chat_user_id: str, body: dict[str, Any] | str) ->
 
 
 def morning_text_for(session: Session, settings: Settings, employee: Employee, today: date,
-                     statuses: dict, packages: list) -> str:
+                     statuses: dict, packages: list, projects: list | None = None) -> str:
     """The next-day plan for one employee. Reads only; shared by the 09:30 job and the simulator.
 
-    Lists open tasks due today or overdue (due before today) that are not completed.
-    Tasks due later, or with no due date, are not listed.
+    Lists open, not-completed tasks that are overdue, due today, or have no due date, grouped by client
+    (the top-level project). Tasks due after today are not listed.
     """
     previous_day, previous = load_previous_entries(session, employee.id, today)
     rules = TaskRules.from_settings(settings)
     mine = [w for w in packages
-            if w.assignee_id == employee.openproject_user_id and is_due_by(w, today, rules)]
+            if w.assignee_id == employee.openproject_user_id and is_in_plan(w, today, rules)]
     plan = build_next_day_plan(run_date=today, open_assignments=mine,
                                previous_dsr_date=previous_day, previous_entries=previous,
-                               status_names={sid: st.name for sid, st in statuses.items()})
+                               status_names={sid: st.name for sid, st in statuses.items()},
+                               projects=projects)
     return render_next_day_plan(plan, employee.name)
 
 
@@ -87,13 +91,14 @@ async def send_morning_plans(session_factory: sessionmaker, settings: Settings, 
             # The loop runs every cycle after the morning time: no OpenProject calls once all are sent.
             return counts
         statuses = await op_client.get_statuses()
+        projects = await load_projects(op_client)
         for employee in pending:
             try:
                 # Only this person's open tasks: one small request instead of every open task.
                 packages = await op_client.get_open_work_packages(
                     statuses, settings.openproject_project_ids or None,
                     assignee_id=employee.openproject_user_id)
-                text = morning_text_for(session, settings, employee, today, statuses, packages)
+                text = morning_text_for(session, settings, employee, today, statuses, packages, projects)
                 await _send_to(gchat, employee.chat_user_id, text)
                 _mark(session, employee.id, "morning", today)
                 session.commit()
@@ -131,10 +136,13 @@ async def send_evening_reminders(session_factory: sessionmaker, settings: Settin
 
 async def run_reminder_cycle(session_factory: sessionmaker, settings: Settings, op_client: Any,
                              gchat: Any, *, now: datetime) -> dict[str, Any]:
-    """Send whichever reminders are due now. Does nothing while external writes are disabled."""
+    """Send whichever reminders are due now. Does nothing while external writes are disabled,
+    and nothing on Saturdays, Sundays or days listed in the holidays file."""
     if not settings.allow_external_writes:
         return {"status": "skipped", "reason": "external writes disabled"}
     local_now = now.astimezone(ZoneInfo(settings.timezone))
+    if not is_working_day(local_now.date(), load_holidays(settings.holidays_file)):
+        return {"status": "skipped", "reason": "not a working day"}
     local_time = local_now.time().replace(tzinfo=None)
     report: dict[str, Any] = {"status": "ran"}
     if local_time >= _clock(settings.morning_send_time):

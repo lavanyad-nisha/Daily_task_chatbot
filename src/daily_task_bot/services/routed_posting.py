@@ -28,6 +28,13 @@ class PostingPlan:
     flagged: list[tuple[PreviewLine, str]]
 
 
+def _line_text(line: PreviewLine, summaries: dict[int, str]) -> str:
+    if line.external:  # a status change made in OpenProject
+        return f"- #{line.work_package_id}: {line.work_done}"
+    text = f"- #{line.work_package_id}: {line.hours} h, {summaries.get(line.work_package_id, line.work_done)}"
+    return f"{text} ({line.status_note})" if line.status_note else text
+
+
 def plan_routed_posts(
     *,
     employee_name: str,
@@ -47,11 +54,7 @@ def plan_routed_posts(
     for space in sorted(result.grouped, key=lambda s: result.labels[s]):
         entries = result.grouped[space]
         body = [f"Daily update for {dsr_date.isoformat()} from {employee_name}:"]
-        body += [
-            f"- #{line.work_package_id}: {line.hours} h, "
-            f"{summaries.get(line.work_package_id, line.work_done)}"
-            for line in entries
-        ]
+        body += [_line_text(line, summaries) for line in entries]
         posts.append(PostPlan(
             space_id=space,
             label=result.labels[space],
