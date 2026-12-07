@@ -451,6 +451,7 @@ class OpenProjectClient:
             status_id=status_id,
             start_date=_parse_date(element.get("startDate")),
             due_date=_parse_date(element.get("dueDate")),
+            lock_version=element.get("lockVersion"),
         )
 
     async def list_projects(self) -> list[ProjectRecord]:

@@ -24,6 +24,12 @@ The only OpenProject writes the bot performs:
 Status choices are limited to the list in `DTB_DSR_STATUS_CHOICES`. An empty list turns status
 updates off. Enforced by `tests/test_business_rules.py`.
 
+**Per-task status options.** The status dropdown on the DSR form and the `UPDATE [task]` form shows, for each
+task, only the statuses OpenProject allows for that task right now (its own workflow, for the bot account),
+narrowed to the approved list. A User story can therefore show more options than a Task (on this instance: 11
+against 5, and Confirmed is not allowed for a Task). To show everything OpenProject allows, put every status
+ID in `DTB_DSR_STATUS_CHOICES`. If OpenProject's list cannot be read for a task, that task shows the approved
+list, and a status OpenProject then refuses is reported in the reply.
 
 ## Workflow
 
