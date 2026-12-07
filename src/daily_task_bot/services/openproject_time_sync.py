@@ -340,14 +340,20 @@ def _handle_exception(record: ExternalSyncRecord, exc: Exception, now: datetime)
 # ---- process one record --------------------------------------------------------
 
 async def _check_work_package(
-    record: ExternalSyncRecord, employee: Employee, client: OpenProjectPort, statuses
+    record: ExternalSyncRecord, employee: Employee, client: OpenProjectPort, statuses,
+    closed_by_status_id: int | None = None,
 ) -> tuple[WorkPackageDetail | None, RecordResult | None]:
-    """Shared checks: the work package exists, is open, and is assigned to the employee."""
+    """Shared checks: the work package exists, is open, and is assigned to the employee.
+
+    A closed task is accepted only when this entry's own status choice closed it (closed_by_status_id is
+    the task's current status). So hours reported together with Closed or Rejected are still recorded,
+    while a task closed by anyone else is still refused.
+    """
     wp = await client.get_work_package(record.entry.work_package_id, statuses)
     if wp is None:
         status = _permanent(record, "work package not found or not visible")
         return None, RecordResult(record.id, status, target=record.target)
-    if wp.status_is_closed:
+    if wp.status_is_closed and not (closed_by_status_id is not None and wp.status_id == closed_by_status_id):
         status = _permanent(record, "work package is closed")
         return None, RecordResult(record.id, status, target=record.target)
     if wp.assignee_id != employee.openproject_user_id:
@@ -362,7 +368,8 @@ async def _process_time(
 ) -> RecordResult:
     entry = record.entry
     submission = entry.submission
-    _, blocked = await _check_work_package(record, employee, client, statuses)
+    _, blocked = await _check_work_package(record, employee, client, statuses,
+                                           closed_by_status_id=entry.new_status_id)
     if blocked is not None:
         return blocked
     if time_activity_id is None:
@@ -413,7 +420,8 @@ async def _process_status(
         status = _permanent(record, "status is not in the approved DSR choices")
         return RecordResult(record.id, status, target=STATUS_TARGET)
 
-    wp, blocked = await _check_work_package(record, employee, client, statuses)
+    wp, blocked = await _check_work_package(record, employee, client, statuses,
+                                            closed_by_status_id=target_status)
     if blocked is not None:
         return blocked
     if not wp.can_update:
