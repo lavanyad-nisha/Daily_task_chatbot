@@ -29,9 +29,10 @@ class PostingPlan:
 
 
 def _line_text(line: PreviewLine, summaries: dict[int, str]) -> str:
+    name = f"#{line.work_package_id} {line.task_title}" if line.task_title else f"#{line.work_package_id}"
     if line.external:  # a status change made in OpenProject
-        return f"- #{line.work_package_id}: {line.work_done}"
-    text = f"- #{line.work_package_id}: {line.hours} h, {summaries.get(line.work_package_id, line.work_done)}"
+        return f"- {name}: {line.work_done}"
+    text = f"- {name}: {line.hours} h, {summaries.get(line.work_package_id, line.work_done)}"
     return f"{text} ({line.status_note})" if line.status_note else text
 
 
@@ -54,7 +55,13 @@ def plan_routed_posts(
     for space in sorted(result.grouped, key=lambda s: result.labels[s]):
         entries = result.grouped[space]
         body = [f"Daily update for {dsr_date.isoformat()} from {employee_name}:"]
-        body += [_line_text(line, summaries) for line in entries]
+        projects: dict[str | None, list[PreviewLine]] = {}
+        for line in entries:
+            projects.setdefault(line.project, []).append(line)
+        for heading, group in projects.items():
+            if heading:  # the project is named once; the tasks under it carry no project label
+                body.append(f"*{heading}*")
+            body += [_line_text(line, summaries) for line in group]
         posts.append(PostPlan(
             space_id=space,
             label=result.labels[space],

@@ -94,7 +94,7 @@ def test_render_with_no_open_tasks_says_so():
     assert "No open tasks assigned to you." in render_next_day_plan(plan, "Asha")
 
 
-def test_plan_groups_by_client_then_overdue_due_today_and_no_due_date():
+def test_plan_groups_under_project_titles_then_overdue_due_today_and_no_due_date():
     from daily_task_bot.clients.openproject import ProjectRecord
     projects = [ProjectRecord(1, "GPL", None), ProjectRecord(2, "Phase 2", 1), ProjectRecord(3, "L&T", None)]
 
@@ -107,11 +107,13 @@ def test_plan_groups_by_client_then_overdue_due_today_and_no_due_date():
         open_assignments=[task(1, 3, "L&T", RUN), task(2, 1, "GPL", None), task(3, 2, "Phase 2", date(2026, 11, 10)),
                           task(4, 1, "GPL", RUN)])
     text = render_next_day_plan(plan, "Asha")
-    assert text.index("*GPL*") < text.index("*L&T*")
-    gpl = text[text.index("*GPL*"):text.index("*L&T*")]
-    assert gpl.index("Overdue:") < gpl.index("Due today:") < gpl.index("No due date:")
-    assert "- #3 Task 3 [Phase 2] (New)" in gpl  # sub-project beside the task, under its client
-    assert "- #2 Task 2 (New)" in gpl.split("No due date:")[1]
+    # the client's own tasks, then its sub-project, then the next client; the project is named once as a heading
+    assert text.index("*GPL*") < text.index("*GPL › Phase 2*") < text.index("*L&T*")
+    own = text[text.index("*GPL*"):text.index("*GPL › Phase 2*")]
+    assert own.index("Due today:") < own.index("No due date:")
+    assert "- #4 Task 4 (New)" in own and "- #2 Task 2 (New)" in own.split("No due date:")[1]
+    sub = text[text.index("*GPL › Phase 2*"):text.index("*L&T*")]
+    assert "Overdue:" in sub and "- #3 Task 3 (New)" in sub and "[" not in sub
 
 
 # ---- previous DSR lookup (rolled back) -------------------------------------------

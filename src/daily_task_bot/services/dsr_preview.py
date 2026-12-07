@@ -21,6 +21,8 @@ class PreviewLine:
     note: str | None = None  # why the project is unknown, e.g. "work package not visible"
     external: bool = False  # a status change made in OpenProject, not a DSR entry; work_done holds the text
     status_note: str | None = None  # a DSR entry whose status was also changed in OpenProject
+    task_title: str | None = None  # the task's name, shown in the project post
+    project: str | None = None  # the project heading the line sits under in the project post
 
 
 @dataclass

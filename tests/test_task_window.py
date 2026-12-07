@@ -218,7 +218,7 @@ def wp_in(id_, project_id, project_name, **kw):
     return task.model_copy(update={"project_id": project_id, "project_name": project_name})
 
 
-async def test_overview_groups_by_client_and_names_the_sub_project():
+async def test_overview_groups_by_project_the_clients_own_tasks_before_its_sub_projects():
     from daily_task_bot.clients.openproject import ProjectRecord
     from daily_task_bot.services.chat_events import task_overview
     from daily_task_bot.services.project_catalog import CATALOG
@@ -240,21 +240,22 @@ async def test_overview_groups_by_client_and_names_the_sub_project():
     finally:
         CATALOG._projects = None
     assert [(t.client, t.work_package_id, t.group, t.sub_project) for t in overview.listed] == [
-        ("GPL", 11, "OVERDUE", "Phase 2"), ("GPL", 13, "DUE_SOON", None), ("GPL", 12, "NO_DUE", None),
+        ("GPL", 13, "DUE_SOON", None), ("GPL", 12, "NO_DUE", None), ("GPL", 11, "OVERDUE", "Phase 2"),
         ("L&T", 10, "DUE_SOON", None)]
 
 
-def test_tasks_reply_groups_by_client_with_a_no_due_date_section():
+def test_tasks_reply_groups_under_project_titles_with_a_no_due_date_section():
     from daily_task_bot.domain.chat_cards import CardTask
     from daily_task_bot.services.chat_events import tasks_text
     text = tasks_text([
-        CardTask(11, "Old fix", "On hold", date(2026, 11, 20), "OVERDUE", "GPL", "Phase 2"),
         CardTask(12, "Spec", "New", None, "NO_DUE", "GPL"),
+        CardTask(11, "Old fix", "On hold", date(2026, 11, 20), "OVERDUE", "GPL", "Phase 2"),
         CardTask(10, "Login", "In progress", TODAY, "DUE_SOON", "L&T"),
-    ], TODAY, 7)
+    ], TODAY, 7)  # in the order task_overview returns them
     assert text.split(chr(10)) == [
         "Your tasks:", "", "*GPL*", "",
-        "Overdue:", "1. #11 Old fix [Phase 2] (On hold, due 20 Nov)", "",
-        "No due date:", "2. #12 Spec (New, no due date)", "",
+        "No due date:", "1. #12 Spec (New, no due date)", "",
+        "*GPL › Phase 2*", "",
+        "Overdue:", "2. #11 Old fix (On hold, due 20 Nov)", "",
         "*L&T*", "",
         "Due in the next 7 days (24 Nov - 30 Nov):", "3. #10 Login (In progress, due 24 Nov)"]

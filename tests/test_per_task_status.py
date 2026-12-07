@@ -57,3 +57,11 @@ def test_allowed_statuses_are_read_per_task_and_a_failure_falls_back():
              CardTask(3, "c", "New", lock_version=2), CardTask(4, "d", "New")]  # no lock version: not asked
     out = asyncio.run(with_allowed_statuses(FakeOp(), tasks))
     assert [t.status_ids for t in out] == [TASK_STATUSES, (1, 4, 7), None, None]
+
+
+def test_the_update_form_names_the_project():
+    task = CardTask(1, "A task", "New", None, "NO_DUE", "GPL", "Phase 2", status_ids=TASK_STATUSES)
+    card = build_task_form_card(employee_name="Asha", dsr_date=DAY, task=task, status_choices=APPROVED)
+    widgets = [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    project = next(w["decoratedText"] for w in widgets if w.get("decoratedText", {}).get("topLabel") == "Project")
+    assert project["text"] == "GPL › Phase 2"

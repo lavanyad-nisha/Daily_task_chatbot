@@ -246,5 +246,5 @@ def test_status_change_made_in_openproject_is_posted_with_the_dsr(world):
     report = asyncio.run(run_routing_cycle(world["factory"], _settings(dry_run=False), op, chat,
                                            now=NOW_DUE, summarizer=None))
     assert report["posted"] == 1
-    assert "#702: status changed in OpenProject from New to Tested" in chat.posts[0][1]
+    assert "#702 Export: status changed in OpenProject from New to Tested" in chat.posts[0][1]
     assert "#701: 2.00 h" in chat.posts[0][1]

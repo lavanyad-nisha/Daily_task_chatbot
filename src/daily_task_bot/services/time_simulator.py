@@ -40,7 +40,8 @@ async def project_summaries_text(session: Session, op_client: Any, settings: Set
     statuses = await op_client.get_statuses()
     lines = merge_status_changes(
         await _lines_for(session, op_client, employee, today, statuses),
-        await status_changes_for(op_client, settings, employee, today, statuses))
+        await status_changes_for(op_client, settings, employee, today, statuses),
+        await load_projects(op_client))
     if not lines:
         return "No DSR saved and no status change in OpenProject today, so nothing would be posted."
     projects = await load_projects(op_client)

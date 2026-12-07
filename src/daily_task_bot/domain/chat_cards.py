@@ -48,7 +48,7 @@ class CardTask:
     due_date: date | None = None
     group: str | None = None  # "OVERDUE", "DUE_SOON" or "NO_DUE" (task_window); None = one plain list
     client: str | None = None  # the top-level project (for example GPL); None = not grouped by client
-    sub_project: str | None = None  # the task's own project when it sits under the client
+    sub_project: str | None = None  # the task's own project when it sits under the client (heading: "client > project")
     lock_version: int | None = None  # used to ask OpenProject which statuses this task may move to
     status_ids: tuple[int, ...] | None = None  # statuses OpenProject allows for this task; None = unknown
 
@@ -89,18 +89,22 @@ def task_sections(tasks: list[CardTask], soon_header: str = "Due soon"
     return sections
 
 
-def client_sections(tasks: list[CardTask], soon_header: str = "Due soon"
-                    ) -> list[tuple[str | None, list[tuple[str | None, list[CardTask]]]]]:
-    """Tasks grouped by client in order of first appearance, each split into its date sections."""
-    clients: dict[str | None, list[CardTask]] = {}
+def project_heading(client: str | None, sub_project: str | None) -> str | None:
+    """The heading a group of tasks sits under: the project title, with its client in front when the project
+    is a sub-project ("GPL › Phase 2"). None when the task has no project."""
+    if not client:
+        return None
+    return f"{client} › {sub_project}" if sub_project else client
+
+
+def project_sections(tasks: list[CardTask], soon_header: str = "Due soon"
+                     ) -> list[tuple[str | None, list[tuple[str | None, list[CardTask]]]]]:
+    """Tasks grouped under their project heading in order of first appearance, each split into its date
+    sections. The heading names the project once, so the tasks themselves carry no project label."""
+    projects: dict[str | None, list[CardTask]] = {}
     for task in tasks:
-        clients.setdefault(task.client, []).append(task)
-    return [(client, task_sections(group, soon_header)) for client, group in clients.items()]
-
-
-def task_title(task: CardTask) -> str:
-    """The task name, with its sub-project in brackets when it has one."""
-    return f"{task.subject} [{task.sub_project}]" if task.sub_project else task.subject
+        projects.setdefault(project_heading(task.client, task.sub_project), []).append(task)
+    return [(heading, task_sections(group, soon_header)) for heading, group in projects.items()]
 @dataclass(frozen=True)
 class StatusChoice:
     status_id: int
@@ -168,7 +172,7 @@ def build_dsr_card(
         intro.append(_text("You have no open tasks assigned to you."))
     sections: list[dict[str, Any]] = [{"widgets": intro}]
     prefill = prefill or {}
-    for client, date_sections in client_sections(tasks, due_soon_header(window_days)):
+    for heading, date_sections in project_sections(tasks, due_soon_header(window_days)):
         first = True
         for header, group in date_sections:
             widgets: list[dict[str, Any]] = []
@@ -181,7 +185,7 @@ def build_dsr_card(
                     for c in choices_for(task, status_choices)
                 ]
                 detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
-                text = _styled(task_title(task), bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
+                text = _styled(task.subject, bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
                 widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": text}})
                 widgets.append({"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE",
                                                          saved.get("hours"))})
@@ -194,8 +198,8 @@ def build_dsr_card(
                 widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
                                                    "type": "DROPDOWN", "items": choice_items}})
             section: dict[str, Any] = {"widgets": widgets}
-            if client and first:  # the client name heads the first section of its tasks
-                section["header"] = client
+            if heading and first:  # the project title heads the first section of its tasks
+                section["header"] = heading
             first = False
             if header:  # a coloured heading inside the section, which Chat renders as formatted text
                 colour = {OVERDUE_HEADER: COLOR_OVERDUE, NO_DUE_HEADER: COLOR_NOTE}.get(header, COLOR_SOON)
@@ -383,8 +387,10 @@ def build_task_form_card(
     widgets: list[dict[str, Any]] = [
         _styled_text(f"Hi {employee_name}, update this task for {dsr_date.isoformat()}. "
                      "Leave a box blank to keep what is already saved."),  # no colour: readable on both themes
+        *([{"decoratedText": {"topLabel": "Project", "text": _styled(project_heading(task.client, task.sub_project))}}]
+          if project_heading(task.client, task.sub_project) else []),
         {"decoratedText": {"topLabel": f"#{wp}",
-                           "text": _styled(task_title(task), bold=True) + " " + _styled(f"({task.status_name})",
+                           "text": _styled(task.subject, bold=True) + " " + _styled(f"({task.status_name})",
                                                                                         COLOR_NOTE)}},
         *([_text('<a href="' + html.escape(f"{openproject_url.rstrip('/')}/work_packages/{wp}", quote=True)
                  + '">Open in OpenProject</a>')] if openproject_url else []),

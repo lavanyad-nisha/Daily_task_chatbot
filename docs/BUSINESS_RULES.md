@@ -61,11 +61,13 @@ Two rules, with different scopes:
 
 Tasks due after the window are not listed. Start dates are ignored.
 
-**Grouped by client.** Every list (morning plan, `TASKS`, the DSR card) is grouped by client first: the
-top-level OpenProject project above the task (for example GPL, L&T). Under each client the sections run
-Overdue, Due soon (Due today in the morning plan), No due date, each by due date and then ID. A task in a
-sub-project shows the sub-project in brackets beside its name. The numbers run straight through all
-groups, in the order shown. If the project list cannot be read, the task's own project name is the client.
+**Grouped under project titles.** Every list (morning plan, `TASKS`, the DSR card) groups tasks under the project
+they sit in, named once as a heading and not repeated on each task: the client project (for example GPL, L&T)
+for tasks directly in it, and `Client > Project` for tasks in a sub-project (for example
+`Test - Scrum project > DTB-TEST Project`). A client's own tasks come first, then its sub-projects. Under each
+heading the sections run Overdue, Due soon (Due today in the morning plan), No due date, each by due date and
+then ID. The numbers run straight through all groups, in the order shown. If the project list cannot be read,
+the task's own project name is the heading.
 
 **Morning plan and daily summary.** A task is listed when it is eligible (open and not completed) and is
 overdue, due today (`Asia/Kolkata`), or has no due date. Overdue and undated tasks stay listed until they
@@ -160,6 +162,9 @@ what was reported. This needs TL approval: it widens the earlier "status only" r
   or more spaces is `ambiguous`. Neither is guessed.
 - **Flagged entries are held for review.** They do not stop routed entries.
 - **`PREVIEW` shows the routing** of today's saved entries, grouped by space. It sends nothing.
+- **The post names each project once.** Within a space's post the lines are grouped under the project heading
+  (as above), and each line gives the task number and name: `- #3102 Setup the build: 2 h, <summary>`. The
+  `UPDATE [task]` form also shows the task's project.
 - **Changes made in OpenProject count too.** When an employee changes a task's status directly in OpenProject
   (not through Chat), the evening post includes it: `#2232: status changed in OpenProject from On hold to
   Tested`, routed like any DSR entry. A task that is also in the DSR shows once, with the change in brackets
