@@ -132,9 +132,9 @@ what was reported. This needs TL approval: it widens the earlier "status only" r
   time entry, not instantly. If the time entry was not sent, the record goes to review.
 - Same safety checks as the status change: the task exists and is assigned to the employee, the API user may
   edit it, the lock version is current, and nothing is sent while external writes are off.
-- Known limit: a task set to a closed status (Closed, Rejected) from Chat is closed in OpenProject at once,
-  and the time-entry sync refuses closed tasks, so for those tasks the time entry, and with it the progress
-  and description write, is not sent. Tasks moved to Developed or Tested are not affected.
+- Hours are recorded whatever status the employee picks. A task closed by the entry's own status (Closed or
+  Rejected chosen in the same update) still gets its time entry, progress and description. A task closed by
+  anyone else, or closed before the update, is still refused.
 
 ## Not allowed (enforced in code)
 

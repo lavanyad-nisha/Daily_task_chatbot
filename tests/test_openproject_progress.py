@@ -222,3 +222,37 @@ def test_no_permission_goes_to_review_and_nothing_is_sent(factory):
     run(factory, op)
     assert op.progress == [] and record(factory, entry_id).status == "needs_review"
 
+
+def _closed_wp():
+    return WorkPackageDetail(id=WP, assignee_id=OP_USER, status_is_closed=True, status_id=CLOSED,
+                             lock_version=5, can_update=True, spent_hours=D(3), description_raw="")
+
+
+@needs_db
+def test_hours_are_recorded_when_this_entry_closed_the_task(factory):
+    """She reported 2 hours and chose Closed: the status closes the task at once, the hours still go in."""
+    entry_id, _ = seed(factory, status=CLOSED)
+    op = FakeOpenProject()
+    op.wp = _closed_wp()
+    run(factory, op)
+    assert record(factory, entry_id, "openproject_time").status == "sent"
+    assert record(factory, entry_id).status == "sent"  # and so is the progress write (100%, description)
+    assert op.progress and op.progress[0]["percent"] == 100
+
+
+@needs_db
+def test_hours_are_still_refused_when_the_task_was_closed_by_someone_else(factory):
+    entry_id, _ = seed(factory, status=IN_PROGRESS)  # she chose In progress; the task is Closed anyway
+    op = FakeOpenProject()
+    op.wp = _closed_wp()
+    run(factory, op)
+    assert record(factory, entry_id, "openproject_time").status == "failed_permanent"
+
+
+@needs_db
+def test_hours_are_refused_on_a_closed_task_when_no_status_was_chosen(factory):
+    entry_id, _ = seed(factory)
+    op = FakeOpenProject()
+    op.wp = _closed_wp()
+    run(factory, op)
+    assert record(factory, entry_id, "openproject_time").status == "failed_permanent"
