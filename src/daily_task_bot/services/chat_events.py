@@ -32,12 +32,11 @@ from daily_task_bot.domain.chat_cards import (
     build_dsr_card,
     build_task_form_card,
     build_update_card,
-    client_sections,
+    project_sections,
     closed_form,
     due_label,
     parse_dsr_form,
     parse_update_form,
-    task_title,
 )
 from daily_task_bot.domain.chat_commands import HELP_TEXT, parse_command
 from daily_task_bot.domain.task_window import (
@@ -166,7 +165,7 @@ async def task_overview(op_client: Any, employee: Employee, settings: Settings, 
         return CardTask(wp.id, wp.subject, wp.status_name, wp.due_date, group, client, sub, wp.lock_version)
 
     listed = [card(wp, g) for wp in mine if (g := window_group(wp, today, rules)) is not None]
-    listed.sort(key=lambda t: ((t.client or "").casefold(), _GROUP_ORDER[t.group],
+    listed.sort(key=lambda t: ((t.client or "").casefold(), (t.sub_project or "").casefold(), _GROUP_ORDER[t.group],
                                t.due_date or date.max, t.work_package_id))
     return TaskOverview(
         listed=listed,
@@ -205,8 +204,8 @@ def _day(value: date) -> str:
 
 
 def tasks_text(tasks: list[CardTask], today: date, window_days: int) -> str:
-    """The TASKS reply: grouped by client; under each client an Overdue, a Due soon and a No due date
-    section, numbered straight through."""
+    """The TASKS reply: grouped under each project's title; under each project an Overdue, a Due soon and a
+    No due date section, numbered straight through."""
     if not tasks:
         return ("You have no open tasks assigned to you. A task is listed when it is assigned to you in "
                 "OpenProject and not completed, and it is overdue, due within the next "
@@ -215,14 +214,14 @@ def tasks_text(tasks: list[CardTask], today: date, window_days: int) -> str:
     soon_header = f"Due in the next {window_days} days ({_day(today)} - {_day(last)})"
     blocks: list[str] = []
     number = 0
-    for client, date_sections in client_sections(tasks, soon_header):
-        if client:
-            blocks.append(f"*{client}*")
+    for heading, date_sections in project_sections(tasks, soon_header):
+        if heading:
+            blocks.append(f"*{heading}*")
         for header, group in date_sections:
             lines = [f"{header}:"] if header else []
             for task in group:
                 number += 1
-                lines.append(f"{number}. #{task.work_package_id} {task_title(task)} "
+                lines.append(f"{number}. #{task.work_package_id} {task.subject} "
                              f"({task.status_name}, {due_label(task.due_date)})")
             blocks.append("\n".join(lines))
     return "Your tasks:\n\n" + "\n\n".join(blocks)

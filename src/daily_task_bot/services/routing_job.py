@@ -22,8 +22,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from daily_task_bot.config import Settings
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, RoutedPost
+from daily_task_bot.domain.chat_cards import project_heading
 from daily_task_bot.services.chat_events import local_today
 from daily_task_bot.services.dsr_preview import PreviewLine
+from daily_task_bot.services.project_catalog import client_and_sub
 from daily_task_bot.services.routed_posting import plan_routed_posts, send_plans
 from daily_task_bot.services.routing_sync import load_routes, roles_by_project, sync_employee_roles
 from daily_task_bot.services.routing_targets import load_projects, resolve_project_spaces
@@ -78,6 +80,7 @@ async def _lines_for(session: Session, op_client: Any, employee: Employee, day, 
         return []
     entries = session.scalars(select(DsrEntry).where(DsrEntry.submission_id == submission.id)
                               .order_by(DsrEntry.id)).all()
+    projects = await load_projects(op_client)
     lines: list[PreviewLine] = []
     for entry in entries:
         detail = await op_client.get_work_package(entry.work_package_id, statuses)
@@ -85,16 +88,27 @@ async def _lines_for(session: Session, op_client: Any, employee: Employee, day, 
             lines.append(PreviewLine(entry.work_package_id, None, entry.hours_spent, entry.work_done,
                                      note="work package not visible in OpenProject"))
         else:
-            lines.append(PreviewLine(entry.work_package_id, detail.project_id, entry.hours_spent,
-                                     entry.work_done))
+            lines.append(PreviewLine(
+                entry.work_package_id, detail.project_id, entry.hours_spent, entry.work_done,
+                task_title=getattr(detail, "subject", None),
+                project=_heading(projects, detail.project_id, getattr(detail, "project_name", None))))
     return lines
+
+
+def _heading(projects: list[Any], project_id: int | None, project_name: str | None) -> str | None:
+    """The project heading for a task, or None when its project is not known."""
+    if project_name is None and not any(p.id == project_id for p in projects):
+        return None
+    client, sub = client_and_sub(projects, project_id, project_name)
+    return project_heading(client, sub)
 
 
 def _change_text(change: Any) -> str:
     return f"status changed in OpenProject from {change.from_status} to {change.to_status}"
 
 
-def merge_status_changes(lines: list[PreviewLine], changes: list[Any]) -> list[PreviewLine]:
+def merge_status_changes(lines: list[PreviewLine], changes: list[Any],
+                         projects: list[Any] | None = None) -> list[PreviewLine]:
     """DSR lines, with a note on those whose status was also changed in OpenProject, plus one line for
     each changed task that is not in the DSR. Each task appears once."""
     by_task = {change.work_package_id: change for change in changes}
@@ -102,7 +116,8 @@ def merge_status_changes(lines: list[PreviewLine], changes: list[Any]) -> list[P
               if line.work_package_id in by_task else line for line in lines]
     in_dsr = {line.work_package_id for line in lines}
     merged += [PreviewLine(change.work_package_id, change.project_id, Decimal(0), _change_text(change),
-                           external=True)
+                           external=True, task_title=change.subject,
+                           project=_heading(projects or [], change.project_id, change.project_name))
                for change in changes if change.work_package_id not in in_dsr]
     return merged
 
@@ -149,7 +164,7 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
                 # Changes made in OpenProject itself go out with the first post of the day. Once the
                 # employee has a post today, later cycles do not re-read OpenProject for them.
                 lines = merge_status_changes(
-                    lines, await status_changes_for(op_client, settings, employee, day, statuses))
+                    lines, await status_changes_for(op_client, settings, employee, day, statuses), projects)
             if not lines:
                 report["skipped"] += 1
                 continue

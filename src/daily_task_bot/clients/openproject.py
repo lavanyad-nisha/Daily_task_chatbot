@@ -127,6 +127,8 @@ class WorkPackageDetail:
     project_id: int | None = None
     spent_hours: Decimal | None = None  # all time entries on the task, from OpenProject's spentTime
     description_raw: str | None = None
+    subject: str | None = None
+    project_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +140,7 @@ class StatusChange:
     project_id: int | None
     from_status: str
     to_status: str
+    project_name: str | None = None
 
 
 # OpenProject writes the change as text in the activity details. Verified on the live instance
@@ -283,6 +286,8 @@ class OpenProjectClient:
             project_id=_id_from_href(links.get("project", {}).get("href")),
             spent_hours=iso_duration_to_hours(data.get("spentTime")),
             description_raw=(data.get("description") or {}).get("raw"),
+            subject=data.get("subject"),
+            project_name=(links.get("project") or {}).get("title"),
         )
 
     async def get_allowed_status_ids(self, work_package_id: int, *, lock_version: int) -> set[int]:
@@ -423,7 +428,7 @@ class OpenProjectClient:
                 page += 1
             pair = status_changes_by_user(activities, user_id, day, timezone)
             if pair is not None:
-                changes.append(StatusChange(wp.id, wp.subject, wp.project_id, pair[0], pair[1]))
+                changes.append(StatusChange(wp.id, wp.subject, wp.project_id, pair[0], pair[1], wp.project_name))
         return changes
 
     @staticmethod

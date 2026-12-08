@@ -2,8 +2,8 @@
 
 Rules:
 - The task list comes from the latest OpenProject assignments. Closed tasks are excluded.
-- Tasks are grouped by client (the top-level project, for example GPL or L&T). Under each client:
-  Overdue, Due today, No due date. A task in a sub-project shows the sub-project in brackets.
+- Tasks are grouped under their project title (for example GPL, or "GPL > Phase 2" for a sub-project).
+  Under each project: Overdue, Due today, No due date. The tasks themselves carry no project label.
 - The previous confirmed, current DSR is the most recent one dated before the run date.
 - Each open task shows the remaining-work note from that DSR, if the task was in it.
 - If the previous DSR chose a status and OpenProject shows a different one, the task is flagged.
@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from daily_task_bot.clients.openproject import ProjectRecord
 from daily_task_bot.db.models import DsrEntry, DsrSubmission
+from daily_task_bot.domain.chat_cards import project_heading
 from daily_task_bot.domain.models import WorkPackage
 from daily_task_bot.services.project_catalog import client_and_sub
 
@@ -88,8 +89,9 @@ def build_next_day_plan(
     known = projects or []
 
     def order(w: WorkPackage) -> tuple:
-        client, _ = client_and_sub(known, w.project_id, w.project_name)
-        return (client.casefold(), _section_index(w.due_date, run_date), w.due_date or date.max, w.id)
+        client, sub = client_and_sub(known, w.project_id, w.project_name)
+        return (client.casefold(), (sub or "").casefold(), _section_index(w.due_date, run_date),
+                w.due_date or date.max, w.id)
 
     for wp in sorted(open_assignments, key=order):
         if wp.status_is_closed:
@@ -130,19 +132,18 @@ def render_next_day_plan(plan: NextDayPlan, employee_name: str) -> str:
     lines.append("")
     if not plan.items:
         lines.append("No open tasks assigned to you.")
-    clients: dict[str, list[PlanItem]] = {}
+    projects: dict[str, list[PlanItem]] = {}
     for item in plan.items:
-        clients.setdefault(item.client, []).append(item)
-    for client, items in clients.items():
-        lines.append(f"*{client}*")
+        projects.setdefault(project_heading(item.client, item.sub_project) or item.client, []).append(item)
+    for heading, items in projects.items():
+        lines.append(f"*{heading}*")
         for index, title in enumerate(SECTIONS):
             group = [i for i in items if _section_index(i.due_date, plan.run_date) == index]
             if not group:
                 continue
             lines.append(f"{title}:")
             for item in group:
-                name = f"{item.subject} [{item.sub_project}]" if item.sub_project else item.subject
-                lines.append(f"- #{item.work_package_id} {name} ({item.status_name})")
+                lines.append(f"- #{item.work_package_id} {item.subject} ({item.status_name})")
                 if item.remaining_note:
                     lines.append(f"  Remaining from last DSR: {item.remaining_note}")
                 if item.status_mismatch:

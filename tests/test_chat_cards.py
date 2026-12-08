@@ -138,18 +138,19 @@ def test_a_malformed_token_is_refused_without_network():
         verify_chat_token("not-a-jwt", "https://example.test/chat")
 
 
-def test_card_groups_tasks_by_client_with_a_no_due_date_heading():
+def test_card_groups_tasks_under_their_project_with_a_no_due_date_heading():
     card = build_dsr_card(employee_name="Asha", dsr_date=DAY, status_choices=[], tasks=[
         CardTask(1, "Old fix", "New", DAY, "OVERDUE", "GPL", "Phase 2"),
         CardTask(2, "Spec", "New", None, "NO_DUE", "GPL"),
         CardTask(3, "Login", "New", DAY, "DUE_SOON", "L&T"),
     ])
     sections = card["cardsV2"][0]["card"]["sections"]
-    assert [s.get("header") for s in sections[1:-1]] == ["GPL", None, "L&T"]  # the client heads its first section
+    # the project title heads its group once: the sub-project under its client, then the client's own tasks
+    assert [s.get("header") for s in sections[1:-1]] == ["GPL › Phase 2", "GPL", "L&T"]
     headings = [s["widgets"][0]["textParagraph"]["text"] for s in sections[1:-1]]
     assert ["Overdue" in headings[0], "No due date" in headings[1], "Due in the next" in headings[2]] == [True] * 3
     rows = [w["decoratedText"]["text"] for s in sections for w in s["widgets"] if "decoratedText" in w]
-    assert "Old fix [Phase 2]" in rows[0]  # the sub-project is named beside the task
+    assert "Old fix" in rows[0] and "[" not in rows[0]  # the project is in the heading, not on the task
 
 
 def test_card_has_no_missing_dates_note_when_there_are_none():
