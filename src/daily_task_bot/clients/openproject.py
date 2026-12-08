@@ -8,12 +8,14 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from daily_task_bot.domain.models import WorkPackage
+from daily_task_bot.domain.progress import iso_duration_to_hours
 
 PAGE_SIZE = 100
 
@@ -123,6 +125,8 @@ class WorkPackageDetail:
     start_date: date | None = None
     due_date: date | None = None
     project_id: int | None = None
+    spent_hours: Decimal | None = None  # all time entries on the task, from OpenProject's spentTime
+    description_raw: str | None = None
 
 
 @dataclass(frozen=True)
@@ -277,6 +281,8 @@ class OpenProjectClient:
             start_date=_parse_date(data.get("startDate")),
             due_date=_parse_date(data.get("dueDate")),
             project_id=_id_from_href(links.get("project", {}).get("href")),
+            spent_hours=iso_duration_to_hours(data.get("spentTime")),
+            description_raw=(data.get("description") or {}).get("raw"),
         )
 
     async def get_allowed_status_ids(self, work_package_id: int, *, lock_version: int) -> set[int]:
@@ -318,6 +324,24 @@ class OpenProjectClient:
             "lockVersion": lock_version,
             "_links": {"status": {"href": f"/api/v3/statuses/{status_id}"}},
         }
+        await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
+
+    async def update_work_package_progress(
+        self, work_package_id: int, *, lock_version: int, estimated_time: str, remaining_time: str,
+        percentage_done: int, description: str | None = None,
+    ) -> None:
+        """PATCH the progress fields of one work package: Work, Remaining work, % Complete and, when given,
+        the Description. The body carries only the lock version and these fields."""
+        if not self._writes_enabled:
+            raise WritesDisabledError("writes are disabled for this client; no request was sent")
+        body: dict[str, Any] = {
+            "lockVersion": lock_version,
+            "estimatedTime": estimated_time,
+            "remainingTime": remaining_time,
+            "percentageDone": percentage_done,
+        }
+        if description is not None:
+            body["description"] = {"raw": description}
         await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
 
     async def get_statuses(self) -> dict[int, Status]:

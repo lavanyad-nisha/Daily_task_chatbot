@@ -168,7 +168,7 @@ def test_valid_submission_records_and_confirms_the_dsr(session):
     assert sub.status == "confirmed" and sub.dsr_date == TODAY
     assert sub.entries[0].hours_spent == Decimal("2.5") and sub.entries[0].new_status_id == 7
     targets = {r.target for r in session.scalars(select(ExternalSyncRecord))}
-    assert targets == {"openproject_time", "openproject_status", "jibble_time"}
+    assert targets == {"openproject_time", "openproject_status", "openproject_progress", "jibble_time"}
 
 
 def test_task_not_assigned_to_the_employee_refuses_the_whole_submission(session):

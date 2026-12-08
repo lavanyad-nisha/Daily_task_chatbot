@@ -178,6 +178,21 @@ def test_the_greeting_keeps_chat_s_own_text_colour():
     assert greeting.startswith("Hi Asha") and "<font" not in greeting
 
 
+def test_remaining_hours_are_parsed_as_a_number_and_are_optional():
+    parsed = parse_dsr_form(_form(hours_2481="2", work_2481="Fixed export", remhours_2481="1.5"), ALLOWED)
+    assert parsed.errors == [] and parsed.entries[0].remaining_hours == Decimal("1.5")
+    parsed = parse_dsr_form(_form(hours_2481="2", work_2481="Fixed export", remhours_2481=""), ALLOWED)
+    assert parsed.entries[0].remaining_hours is None
+    parsed = parse_dsr_form(_form(hours_2481="2", work_2481="Fixed export", remhours_2481="0"), ALLOWED)
+    assert parsed.entries[0].remaining_hours == Decimal("0")  # nothing left
+
+
+def test_bad_remaining_hours_are_an_error():
+    for bad in ("soon", "-1", "10000"):
+        parsed = parse_dsr_form(_form(hours_2481="2", work_2481="Fixed export", remhours_2481=bad), ALLOWED)
+        assert parsed.entries == [] and "remaining hours for #2481" in parsed.errors[0]
+
+
 def test_zero_hours_means_the_task_was_not_worked_and_is_skipped():
     parsed = parse_dsr_form(_form(hours_2481="0", work_2481="Not yet started"), ALLOWED)
     assert parsed.entries == [] and parsed.errors == []

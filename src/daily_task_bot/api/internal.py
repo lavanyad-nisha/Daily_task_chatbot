@@ -179,7 +179,8 @@ async def preview_sync(
 ) -> dict:
     summary = await preview_time_entry_sync(
         factory, client, now=_now(), time_activity_id=settings.openproject_time_activity_id,
-        status_choices=frozenset(settings.dsr_status_choices))
+        status_choices=frozenset(settings.dsr_status_choices),
+        completed_status_ids=frozenset(settings.completed_status_ids))
     return {
         "counts": summary.counts(),
         "results": [
@@ -238,6 +239,7 @@ async def run_sync(
         factory, client, now=_now(), worker_id="internal-api", writes_allowed=True,
         time_activity_id=settings.openproject_time_activity_id,
         status_choices=frozenset(settings.dsr_status_choices),
+        completed_status_ids=frozenset(settings.completed_status_ids),
     )
     return {
         "counts": summary.counts(),

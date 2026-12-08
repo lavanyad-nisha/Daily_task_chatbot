@@ -169,7 +169,7 @@ def test_status_record_is_created_only_when_a_status_was_chosen(factory):
 
 def test_enqueue_is_idempotent_for_status_records(factory):
     sub_id, _ = seed(factory)
-    assert enqueue(factory, sub_id) == 3  # time + status + Jibble record
+    assert enqueue(factory, sub_id) == 4  # time + status + progress + Jibble record
     assert enqueue(factory, sub_id) == 0
 
 
@@ -334,7 +334,8 @@ def test_hours_and_status_sync_fail_independently(factory):
     assert summary.counts().get("updated") == 1
     assert op.updates == [(WP, 8, TARGET_STATUS)]
     with factory() as s:
-        rows = {r["target"]: r["status"] for r in sync_status_for_submission(s, sub_id)}
+        rows = {r["target"]: r["status"] for r in sync_status_for_submission(s, sub_id)
+                if r["target"] != "openproject_progress"}  # progress is tested in test_openproject_progress.py
     assert rows == {"openproject_time": "retry_wait", "openproject_status": "sent"}
 
 
@@ -347,7 +348,8 @@ def test_status_failure_does_not_block_the_time_entry(factory):
     summary = run(factory, op)
     assert summary.counts().get("posted") == 1
     with factory() as s:
-        rows = {r["target"]: r["status"] for r in sync_status_for_submission(s, sub_id)}
+        rows = {r["target"]: r["status"] for r in sync_status_for_submission(s, sub_id)
+                if r["target"] != "openproject_progress"}  # progress is tested in test_openproject_progress.py
     assert rows == {"openproject_time": "sent", "openproject_status": "failed_permanent"}
 
 

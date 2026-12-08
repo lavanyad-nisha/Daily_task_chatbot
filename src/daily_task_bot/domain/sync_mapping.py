@@ -169,6 +169,25 @@ def status_change_payload(*, work_package_id: int, status_id: int) -> dict[str, 
     return {"workPackageId": work_package_id, "statusId": status_id}
 
 
+# ---- progress fields (OpenProject work package) ---------------------------------
+
+PROGRESS_TARGET = "openproject_progress"
+
+
+def openproject_progress_idempotency_key(dsr_entry_id: int) -> str:
+    return f"dtb:dsr-entry:{dsr_entry_id}:{PROGRESS_TARGET}"
+
+
+def progress_fingerprint(entry) -> dict[str, Any]:
+    """The inputs the progress write is worked out from. Used only to detect changes before a send."""
+    return {
+        "workPackageId": entry.work_package_id,
+        "statusId": entry.new_status_id,
+        "remainingHours": None if entry.remaining_hours is None else str(entry.remaining_hours),
+        "workDone": entry.work_done,
+    }
+
+
 # ---- Jibble hour entries (internal fingerprint only) -------------------------------
 
 JIBBLE_TARGET = "jibble_time"

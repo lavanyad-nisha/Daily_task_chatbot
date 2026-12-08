@@ -82,6 +82,7 @@ async def run_sync_cycle(settings: Settings, session_factory: sessionmaker,
                 session_factory, op_client, now=when, worker_id="background-openproject",
                 writes_allowed=True, time_activity_id=settings.openproject_time_activity_id,
                 status_choices=frozenset(settings.dsr_status_choices),
+                completed_status_ids=frozenset(settings.completed_status_ids),
             )
             report["openproject"] = summary.counts()
         except Exception as exc:  # per-target isolation; only the type name is kept
