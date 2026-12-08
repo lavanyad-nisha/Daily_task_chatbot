@@ -9,8 +9,9 @@ Security:
   whole submission is refused and nothing is saved.
 """
 
+import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -162,7 +163,7 @@ async def task_overview(op_client: Any, employee: Employee, settings: Settings, 
 
     def card(wp, group=None) -> CardTask:
         client, sub = client_and_sub(projects, wp.project_id, wp.project_name)
-        return CardTask(wp.id, wp.subject, wp.status_name, wp.due_date, group, client, sub)
+        return CardTask(wp.id, wp.subject, wp.status_name, wp.due_date, group, client, sub, wp.lock_version)
 
     listed = [card(wp, g) for wp in mine if (g := window_group(wp, today, rules)) is not None]
     listed.sort(key=lambda t: ((t.client or "").casefold(), _GROUP_ORDER[t.group],
@@ -171,6 +172,27 @@ async def task_overview(op_client: Any, employee: Employee, settings: Settings, 
         listed=listed,
         all_open=[card(wp) for wp in sorted(mine, key=lambda w: w.id) if is_eligible(wp, rules)],
     )
+
+
+async def with_allowed_statuses(op_client: Any, tasks: list[CardTask]) -> list[CardTask]:
+    """Each task with the statuses OpenProject allows for it right now (its own workflow, so a User story
+    can have more options than a Task). A task whose list cannot be read keeps None and the general
+    approved list is used for it. Reads only; a few requests at a time."""
+    gate = asyncio.Semaphore(6)
+
+    async def one(task: CardTask) -> CardTask:
+        if task.lock_version is None:
+            return task
+        async with gate:
+            try:
+                allowed = await op_client.get_allowed_status_ids(task.work_package_id,
+                                                                 lock_version=task.lock_version)
+            except Exception as exc:  # the dropdown falls back to the approved list for this task
+                log.warning("allowed statuses unavailable for #%s: %s", task.work_package_id, type(exc).__name__)
+                return task
+        return replace(task, status_ids=tuple(sorted(allowed)))
+
+    return list(await asyncio.gather(*(one(t) for t in tasks)))
 
 
 async def open_tasks_for(op_client: Any, employee: Employee, settings: Settings, today: date) -> list[CardTask]:
@@ -255,7 +277,7 @@ async def dsr_card_for(session: Session, op_client: Any, settings: Settings, emp
     return build_dsr_card(
         employee_name=employee.name,
         dsr_date=today,
-        tasks=overview.listed,
+        tasks=await with_allowed_statuses(op_client, overview.listed),
         status_choices=await status_choices_for(op_client, settings),
         window_days=settings.task_window_days,
         prefill=prefill_for(session, employee, today),
@@ -319,7 +341,8 @@ async def _push_status_for(session: Session, op_client: Any, settings: Settings,
         return None
     task = f"#{work_package_id}"
     if result.action in ("updated", "reused"):
-        return f"Updated in OpenProject: {task} is now status {entry.new_status_id}."
+        name = statuses[entry.new_status_id].name if entry.new_status_id in statuses else entry.new_status_id
+        return f"Updated in OpenProject: {task} is now {name}."
     if result.action == "retry_wait":
         return f"Saved. OpenProject was unavailable, so {task} will be retried automatically."
     if result.action == "needs_review":
@@ -650,6 +673,7 @@ async def handle_chat_event(
             chosen = _task_by_number(overview, command.args["task"])
             if chosen is None:
                 return _text("That task is not one of your open tasks. Type TASKS to see the numbers.")
+            chosen = (await with_allowed_statuses(op_client, [chosen]))[0]
             return build_task_form_card(
                 employee_name=employee.name, dsr_date=today, task=chosen,
                 status_choices=await status_choices_for(op_client, settings),

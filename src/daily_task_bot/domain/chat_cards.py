@@ -49,6 +49,8 @@ class CardTask:
     group: str | None = None  # "OVERDUE", "DUE_SOON" or "NO_DUE" (task_window); None = one plain list
     client: str | None = None  # the top-level project (for example GPL); None = not grouped by client
     sub_project: str | None = None  # the task's own project when it sits under the client
+    lock_version: int | None = None  # used to ask OpenProject which statuses this task may move to
+    status_ids: tuple[int, ...] | None = None  # statuses OpenProject allows for this task; None = unknown
 
 
 REMAINING_HOURS_LABEL = "Remaining hours (number, optional)"
@@ -103,6 +105,14 @@ def task_title(task: CardTask) -> str:
 class StatusChoice:
     status_id: int
     name: str
+
+
+def choices_for(task: "CardTask", status_choices: list[StatusChoice]) -> list[StatusChoice]:
+    """The status options for one task: only those OpenProject allows for it (a User story has more than a
+    Task). When OpenProject's list is unknown, the general approved list is used."""
+    if task.status_ids is None:
+        return status_choices
+    return [c for c in status_choices if c.status_id in task.status_ids]
 
 
 def _text(value: str) -> dict[str, Any]:
@@ -168,7 +178,7 @@ def build_dsr_card(
                 saved_status = saved.get("status")
                 choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
                     {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
-                    for c in status_choices
+                    for c in choices_for(task, status_choices)
                 ]
                 detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
                 text = _styled(task_title(task), bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
@@ -368,7 +378,7 @@ def build_task_form_card(
     saved_status = saved.get("status")
     choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
         {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
-        for c in status_choices
+        for c in choices_for(task, status_choices)
     ]
     widgets: list[dict[str, Any]] = [
         _styled_text(f"Hi {employee_name}, update this task for {dsr_date.isoformat()}. "

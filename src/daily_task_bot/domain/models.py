@@ -21,6 +21,7 @@ class WorkPackage(BaseModel):
     # on a given day (see domain/task_window.py).
     start_date: date | None = None
     due_date: date | None = None
+    lock_version: int | None = None  # needed to ask OpenProject which statuses this task may move to
     # Estimates and completion % are still not modelled: those OpenProject values are stale.
 
 
