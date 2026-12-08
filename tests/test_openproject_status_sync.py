@@ -261,7 +261,7 @@ def test_conflict_409_is_retried_with_a_fresh_read(factory):
     op = FakeOpenProject()
     op.update_script = [OpenProjectHttpError(409, "UpdateConflict", "stale"), None]
     first = run(factory, op)
-    assert first.counts().get("retry_wait") == 1
+    assert first.counts().get("retry_wait") == 2  # the status, and the progress record waiting for it
     assert status_record(factory, entry_id)["status"] == "retry_wait"
     second = run(factory, op, now=NOW + timedelta(seconds=60))
     assert second.counts().get("updated") == 1
@@ -283,7 +283,7 @@ def test_timeout_during_update_is_recovered_by_the_status_check(factory):
         raise OpenProjectTransportError("read timeout")
 
     op.update_work_package_status = update_then_time_out
-    assert run(factory, op).counts().get("retry_wait") == 1
+    assert run(factory, op).counts().get("retry_wait") == 2  # the status, and the progress record waiting for it
     assert run(factory, op, now=NOW + timedelta(seconds=60)).counts().get("reused") == 1
     assert len(op.updates) == 1, "a second PATCH would repeat a write that already succeeded"
 

@@ -121,17 +121,20 @@ and NEW-then-seen cases.
 ## Progress fields (Work, Remaining work, % Complete, Description)
 
 After the employee reports hours, the bot fills OpenProject's progress fields on the task, so they match
-what was reported. This needs TL approval: it widens the earlier "status only" rule.
+what was reported. Approved by the TL on 8 Dec 2026; it widens the earlier "status only" rule.
 
+- The DSR form shows as many tasks as Chat allows (100 widgets, 32,000 bytes): tasks already reported today
+  first, then overdue, due soon, no due date. It says how many were left out; `UPDATE [task]` reaches them.
 - The DSR and `UPDATE [task]` forms have a **Remaining hours** box (a number, optional). The older free-text
   box is now labelled **Remaining work (note)** and stays a note.
-- With remaining hours entered: **Remaining work** = those hours, **Work** = hours spent so far on the task
-  (all time entries in OpenProject, including today's) + remaining hours, **% Complete** = spent / Work,
-  rounded to a whole number. Work is always recalculated, so it replaces any estimate already there.
-- When the chosen status is **completed, closed or rejected** (Developed, Tested, Resolved, Passed, or any
-  status OpenProject marks as closed, such as Closed and Rejected): Remaining work = 0, % Complete = 100,
-  Work = hours spent, whatever remaining hours were entered.
-- **Description:** for those completed, closed or rejected statuses only, the employee's "work done" text is
+- With remaining hours entered: **Remaining work** = those hours, **% Complete** = (Work - remaining) / Work,
+  rounded to a whole number. **Work is kept when it is already set.** When it is empty, Work = hours spent so
+  far on the task (all time entries, including today's) + remaining hours. Remaining hours above a Work
+  estimate already set are not written; the record goes to review.
+- When the task **now has** the chosen status and it is a completed one (Closed, Tested, Resolved, Passed):
+  Remaining work = 0, % Complete = 100, whatever remaining hours were entered. **Developed and Rejected do not
+  count as completed.** A status OpenProject refused never marks the task complete.
+- **Description:** for those completed statuses only, the employee's "work done" text is
   written to the task's Description, and only when the Description is still empty. Existing text is never
   changed.
 - Nothing is written when no remaining hours were entered and the status is not a completed one.
@@ -141,7 +144,7 @@ what was reported. This needs TL approval: it widens the earlier "status only" r
 - Same safety checks as the status change: the task exists and is assigned to the employee, the API user may
   edit it, the lock version is current, and nothing is sent while external writes are off.
 - Hours are recorded whatever status the employee picks. A task closed by the entry's own status (Closed or
-  Rejected chosen in the same update) still gets its time entry, progress and description. A task closed by
+  Rejected chosen in the same update) still gets its time entry. A task closed by
   anyone else, or closed before the update, is still refused.
 
 ## Not allowed (enforced in code)
@@ -168,7 +171,7 @@ what was reported. This needs TL approval: it widens the earlier "status only" r
 - **Changes made in OpenProject count too.** When an employee changes a task's status directly in OpenProject
   (not through Chat), the evening post includes it: `#2232: status changed in OpenProject from On hold to
   Tested`, routed like any DSR entry. A task that is also in the DSR shows once, with the change in brackets
-  after its text. An employee with only such changes and no DSR still gets a post. The bot reads each assigned
+  after its text. Without a DSR that day nothing is posted. The bot reads each assigned
   task updated that day (closed ones too) and its activity, and keeps only status changes made by that
   employee on that local day. Changes made through the bot use the bot's own account, so they are not counted
   twice. Two changes in one day show as one (first status to last); a change that ends where it began is

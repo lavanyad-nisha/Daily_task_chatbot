@@ -111,6 +111,35 @@ class StatusChoice:
     name: str
 
 
+# Chat allows 100 widgets per card and silently drops every section past that, the Submit button included.
+# It refuses a message over 32,000 bytes.
+MAX_CARD_WIDGETS = 100
+MAX_CARD_BYTES = 30_000
+_FIXED_WIDGETS = 3  # greeting, the "more tasks" note, the Submit button
+_WIDGETS_PER_TASK = 6
+_FORM_PRIORITY = {"OVERDUE": 0, "DUE_SOON": 1, "NO_DUE": 2}
+
+
+def fit_form(tasks: list[CardTask], saved_ids: frozenset[int] = frozenset()
+             ) -> tuple[list[CardTask], list[CardTask]]:
+    """(tasks that fit on the DSR form, in their own order; the same tasks, most important first).
+
+    Tasks already reported today come first, then overdue, due soon, and no due date.
+    """
+    ranked = sorted(tasks, key=lambda t: (t.work_package_id not in saved_ids,
+                                          _FORM_PRIORITY.get(t.group or "", 3), t.due_date or date.max))
+    chosen: list[CardTask] = []
+    headings: set[tuple] = set()
+    for task in ranked:
+        with_this = headings | {(project_heading(task.client, task.sub_project), task.group)}
+        if _FIXED_WIDGETS + _WIDGETS_PER_TASK * (len(chosen) + 1) + len(with_this) > MAX_CARD_WIDGETS:
+            break
+        chosen.append(task)
+        headings = with_this
+    ids = {t.work_package_id for t in chosen}
+    return [t for t in tasks if t.work_package_id in ids], chosen
+
+
 def choices_for(task: "CardTask", status_choices: list[StatusChoice]) -> list[StatusChoice]:
     """The status options for one task: only those OpenProject allows for it (a User story has more than a
     Task). When OpenProject's list is unknown, the general approved list is used."""
@@ -157,7 +186,7 @@ def closed_form(message: str) -> dict[str, Any]:
 def build_dsr_card(
     *, employee_name: str, dsr_date: date, tasks: list[CardTask], status_choices: list[StatusChoice],
     window_days: int = 7, prefill: dict[int, dict[str, str | None]] | None = None,
-    openproject_url: str | None = None,
+    openproject_url: str | None = None, hidden: int = 0,
 ) -> dict[str, Any]:
     """A cardsV2 message asking for today's DSR. Returns the message body.
 
@@ -170,6 +199,10 @@ def build_dsr_card(
     )]
     if not tasks:
         intro.append(_text("You have no open tasks assigned to you."))
+    if hidden:
+        intro.append(_text(f"{hidden} more open {'task is' if hidden == 1 else 'tasks are'} not on this form, because "
+                           "Chat limits its size. Type TASKS to see them all, then UPDATE and the task number "
+                           "to fill one in."))
     sections: list[dict[str, Any]] = [{"widgets": intro}]
     prefill = prefill or {}
     for heading, date_sections in project_sections(tasks, due_soon_header(window_days)):
@@ -267,7 +300,7 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
             continue
         if hours == 0:
             continue
-        if not Decimal(0) < hours <= Decimal(24):
+        if not hours.is_finite() or not Decimal(0) < hours <= Decimal(24):
             result.errors.append(f"hours for #{wp} must be above 0 and at most 24")
             continue
         description = _value(form_inputs, work_field(wp))
@@ -289,7 +322,7 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
                 remaining_hours = Decimal(raw_remaining)
             except (InvalidOperation, ValueError):
                 remaining_hours = None
-            if remaining_hours is None or not Decimal(0) <= remaining_hours <= Decimal(9999):
+            if remaining_hours is None or not remaining_hours.is_finite() or not Decimal(0) <= remaining_hours <= Decimal(9999):
                 result.errors.append(f"remaining hours for #{wp} must be a number from 0 to 9999")
                 continue
         result.entries.append(ParsedEntry(wp, hours, description, remaining, status_id, remaining_hours))

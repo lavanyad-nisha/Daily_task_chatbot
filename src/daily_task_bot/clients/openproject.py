@@ -127,6 +127,7 @@ class WorkPackageDetail:
     project_id: int | None = None
     spent_hours: Decimal | None = None  # all time entries on the task, from OpenProject's spentTime
     description_raw: str | None = None
+    estimated_hours: Decimal | None = None  # Work
     subject: str | None = None
     project_name: str | None = None
 
@@ -285,6 +286,7 @@ class OpenProjectClient:
             due_date=_parse_date(data.get("dueDate")),
             project_id=_id_from_href(links.get("project", {}).get("href")),
             spent_hours=iso_duration_to_hours(data.get("spentTime")),
+            estimated_hours=iso_duration_to_hours(data.get("estimatedTime")),
             description_raw=(data.get("description") or {}).get("raw"),
             subject=data.get("subject"),
             project_name=(links.get("project") or {}).get("title"),

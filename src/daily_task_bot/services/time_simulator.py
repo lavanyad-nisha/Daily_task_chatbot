@@ -38,13 +38,12 @@ async def project_summaries_text(session: Session, op_client: Any, settings: Set
                                  employee: Employee, today: date) -> str:
     """The 20:30 summaries for this employee, as they would be posted. Nothing is sent."""
     statuses = await op_client.get_statuses()
-    lines = merge_status_changes(
-        await _lines_for(session, op_client, employee, today, statuses),
-        await status_changes_for(op_client, settings, employee, today, statuses),
-        await load_projects(op_client))
+    lines = await _lines_for(session, op_client, employee, today, statuses)
     if not lines:
-        return "No DSR saved and no status change in OpenProject today, so nothing would be posted."
+        return "No DSR saved for today, so nothing would be posted."
     projects = await load_projects(op_client)
+    lines = merge_status_changes(
+        lines, await status_changes_for(op_client, settings, employee, today, statuses), projects)
     project_spaces, labels = resolve_project_spaces(session, projects, {line.project_id for line in lines})
     # Rule-based summaries only: no paid AI call per test message, and Chat's reply time limit
     # (about 30 seconds) is not at risk. The live 20:30 run uses AI first, so its wording can differ.

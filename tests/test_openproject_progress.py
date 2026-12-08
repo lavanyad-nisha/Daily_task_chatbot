@@ -4,6 +4,7 @@ against the real test database with a fake OpenProject client. No network calls.
 import argparse
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -79,8 +80,8 @@ needs_db = pytest.mark.skipif(not TEST_URL, reason="DTB_TEST_DATABASE_URL not se
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 OP_USER = 42
 WP = 3101
-DEVELOPED, IN_PROGRESS, CLOSED = 8, 7, 12
-CHOICES = frozenset({DEVELOPED, IN_PROGRESS, CLOSED})
+DEVELOPED, IN_PROGRESS, CLOSED, TESTED = 8, 7, 12, 10
+CHOICES = frozenset({DEVELOPED, IN_PROGRESS, CLOSED, TESTED})
 TABLES = ["external_sync_records", "dsr_entries", "dsr_submissions", "daily_plan_items", "daily_plans", "employees"]
 
 
@@ -112,6 +113,7 @@ class FakeOpenProject:
 
     async def update_work_package_status(self, work_package_id, *, lock_version, status_id):
         self.status_updates.append(status_id)
+        self.wp = replace(self.wp, status_id=status_id)
 
     async def update_work_package_progress(self, work_package_id, *, lock_version, estimated_time,
                                            remaining_time, percentage_done, description=None):
@@ -181,7 +183,7 @@ def test_remaining_hours_fill_work_remaining_and_percent_after_the_time_entry(fa
 
 @needs_db
 def test_a_completed_status_sets_100_percent_and_writes_the_description_when_empty(factory):
-    entry_id, _ = seed(factory, status=DEVELOPED)
+    entry_id, _ = seed(factory, status=TESTED)
     op = FakeOpenProject(spent=D(3), description="")
     run(factory, op)
     assert op.progress == [{"lock": 4, "work": "PT3H0M", "remaining": "PT0H0M", "percent": 100,
@@ -200,7 +202,7 @@ def test_a_closed_status_counts_as_completed(factory):
 
 @needs_db
 def test_an_existing_description_is_never_overwritten(factory):
-    seed(factory, status=DEVELOPED)
+    seed(factory, status=TESTED)
     op = FakeOpenProject(description="Written by the manager")
     run(factory, op)
     assert op.progress[0]["description"] is None and op.progress[0]["percent"] == 100
@@ -256,3 +258,43 @@ def test_hours_are_refused_on_a_closed_task_when_no_status_was_chosen(factory):
     op.wp = _closed_wp()
     run(factory, op)
     assert record(factory, entry_id, "openproject_time").status == "failed_permanent"
+
+
+@needs_db
+def test_a_status_openproject_refused_does_not_complete_the_task(factory):
+    entry_id, _ = seed(factory, status=CLOSED)
+    op = FakeOpenProject()
+
+    async def only_in_progress(work_package_id, *, lock_version):
+        return {IN_PROGRESS}
+
+    op.get_allowed_status_ids = only_in_progress
+    run(factory, op)
+    assert record(factory, entry_id, "openproject_status").status == "failed_permanent"
+    assert op.progress == []
+
+
+@needs_db
+def test_developed_is_not_100_percent(factory):
+    seed(factory, status=DEVELOPED)
+    op = FakeOpenProject()
+    run(factory, op)
+    assert op.status_updates == [DEVELOPED] and op.progress == []
+
+
+@needs_db
+def test_an_estimate_already_set_is_kept(factory):
+    seed(factory, remaining=D(2))
+    op = FakeOpenProject(spent=D(3))
+    op.wp = replace(op.wp, estimated_hours=D(8))
+    run(factory, op)
+    assert (op.progress[0]["work"], op.progress[0]["remaining"], op.progress[0]["percent"]) == ("PT8H0M", "PT2H0M", 75)
+
+
+@needs_db
+def test_remaining_hours_above_the_estimate_go_to_review(factory):
+    entry_id, _ = seed(factory, remaining=D(9))
+    op = FakeOpenProject()
+    op.wp = replace(op.wp, estimated_hours=D(8))
+    run(factory, op)
+    assert op.progress == [] and record(factory, entry_id).status == "needs_review"
