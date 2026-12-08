@@ -3,8 +3,8 @@
 Three targets share one set of safety rules:
 - openproject_time:     POST a time entry (hours, description, date)
 - openproject_status:   PATCH the work package status, only when the employee chose one
-- openproject_progress: PATCH Work, Remaining work and % Complete (and the Description of a completed,
-                        closed or rejected task). Runs only after the entry's time entry is sent, because
+- openproject_progress: PATCH Work, Remaining work and % Complete (and the Description of a completed
+                        task). Runs only after the entry's time entry is sent, because
                         the numbers are worked out from OpenProject's total spent time.
 
 Rules applied to every record, in order:
@@ -40,6 +40,8 @@ from daily_task_bot.clients.openproject import (
 )
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, ExternalSyncRecord
 from daily_task_bot.domain.progress import (
+    NOT_DONE_STATUS_IDS,
+    RemainingAboveWork,
     description_for_completion,
     hours_to_duration,
     progress_values,
@@ -473,6 +475,16 @@ async def _process_progress(
         _release(record)
         return RecordResult(record.id, "retry_wait", "waiting for the time entry", target=PROGRESS_TARGET)
 
+    status_record = session.scalar(select(ExternalSyncRecord).where(
+        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == STATUS_TARGET))
+    if entry.new_status_id is not None and status_record is not None and status_record.status in (
+            "pending", "in_progress", "retry_wait"):
+        # Wait to learn whether OpenProject accepts the status.
+        record.status = "pending"
+        record.next_attempt_at = now + PROGRESS_WAIT
+        _release(record)
+        return RecordResult(record.id, "retry_wait", "waiting for the status change", target=PROGRESS_TARGET)
+
     # A closed task is fine here: the status may already have been set to Closed or Rejected.
     wp = await client.get_work_package(entry.work_package_id, statuses)
     if wp is None:
@@ -483,13 +495,19 @@ async def _process_progress(
         return RecordResult(record.id, status, target=PROGRESS_TARGET)
 
     chosen = (statuses or {}).get(entry.new_status_id) if entry.new_status_id is not None else None
-    completed = entry.new_status_id is not None and (
+    # Only when the task really has the chosen status: OpenProject may have refused it.
+    completed = (entry.new_status_id is not None and wp.status_id == entry.new_status_id
+                 and entry.new_status_id not in NOT_DONE_STATUS_IDS) and (
         entry.new_status_id in completed_status_ids or bool(chosen and chosen.is_closed))
     if wp.spent_hours is None:
         status = _needs_review(record, "OpenProject did not report the spent time")
         return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    values = progress_values(spent_hours=wp.spent_hours, remaining_hours=entry.remaining_hours,
-                             completed=completed)
+    try:
+        values = progress_values(spent_hours=wp.spent_hours, remaining_hours=entry.remaining_hours,
+                                 completed=completed, estimate=wp.estimated_hours)
+    except RemainingAboveWork:
+        status = _needs_review(record, "remaining hours are more than the Work estimate set on the task")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET)
     if values is None:
         _mark_sent(record, f"{wp.id}:nothing-to-write", now)
         return RecordResult(record.id, "reused", "no remaining hours and not a completed status",

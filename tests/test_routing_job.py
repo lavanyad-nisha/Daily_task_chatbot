@@ -248,3 +248,30 @@ def test_status_change_made_in_openproject_is_posted_with_the_dsr(world):
     assert report["posted"] == 1
     assert "#702 Export: status changed in OpenProject from New to Tested" in chat.posts[0][1]
     assert "#701: 2.00 h" in chat.posts[0][1]
+
+
+@pytestmark_db
+def test_status_changes_are_read_only_when_there_is_a_post_to_send(world):
+    """The job runs every minute until midnight: no activity reads once posted, or with no space to post to."""
+    op = FakeOpenProject()
+    reads = []
+
+    async def counted(user_id, day, timezone, statuses):
+        reads.append(user_id)
+        return []
+
+    op.list_status_changes = counted
+
+    def cycle():
+        return asyncio.run(run_routing_cycle(world["factory"], _settings(dry_run=False), op, FakeChat(),
+                                             now=NOW_DUE, summarizer=None))
+    route = world["session"].scalar(select(ProjectRoute).where(ProjectRoute.chat_space_id == SPACE))
+    route.is_active = False
+    world["session"].flush()
+    cycle()
+    assert reads == []
+    route.is_active = True
+    world["session"].flush()
+    assert cycle()["posted"] == 1 and len(reads) == 1
+    cycle()
+    assert len(reads) == 1

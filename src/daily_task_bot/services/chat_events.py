@@ -10,6 +10,7 @@ Security:
 """
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -27,6 +28,7 @@ from daily_task_bot.domain.chat_cards import (
     CANCEL_UPDATE_FUNCTION,
     CONFIRM_UPDATE_FUNCTION,
     SUBMIT_FUNCTION,
+    MAX_CARD_BYTES,
     CardTask,
     StatusChoice,
     build_dsr_card,
@@ -35,6 +37,7 @@ from daily_task_bot.domain.chat_cards import (
     project_sections,
     closed_form,
     due_label,
+    fit_form,
     parse_dsr_form,
     parse_update_form,
 )
@@ -142,6 +145,7 @@ class TaskOverview:
     all_open: list[CardTask] = field(default_factory=list)  # every open task of the person, by ID
 
 
+MAX_BLANK_LISTED = 10  # tasks named in the reply after a DSR
 _GROUP_ORDER = {OVERDUE: 0, DUE_SOON: 1, NO_DUE: 2}
 
 
@@ -273,15 +277,20 @@ def prefill_for(session: Session, employee: Employee, today: date) -> dict[int, 
 async def dsr_card_for(session: Session, op_client: Any, settings: Settings, employee: Employee,
                        today: date) -> dict[str, Any]:
     overview = await task_overview(op_client, employee, settings, today)
-    return build_dsr_card(
-        employee_name=employee.name,
-        dsr_date=today,
-        tasks=await with_allowed_statuses(op_client, overview.listed),
-        status_choices=await status_choices_for(op_client, settings),
-        window_days=settings.task_window_days,
-        prefill=prefill_for(session, employee, today),
-        openproject_url=settings.openproject_base_url,
-    )
+    prefill = prefill_for(session, employee, today)
+    shown, ranked = fit_form(overview.listed, frozenset(prefill))
+    shown = await with_allowed_statuses(op_client, shown)  # only for tasks on the form
+    choices = await status_choices_for(op_client, settings)
+    while True:
+        card = build_dsr_card(
+            employee_name=employee.name, dsr_date=today, tasks=shown, status_choices=choices,
+            window_days=settings.task_window_days, prefill=prefill,
+            openproject_url=settings.openproject_base_url, hidden=len(overview.listed) - len(shown),
+        )
+        if len(shown) <= 1 or len(json.dumps(card).encode()) <= MAX_CARD_BYTES:
+            return card
+        least = ranked.pop().work_package_id  # too big for Chat: leave out the least important task
+        shown = [t for t in shown if t.work_package_id != least]
 
 
 async def preview_text_for(session: Session, op_client: Any, employee: Employee, today: date) -> str:
@@ -741,7 +750,9 @@ async def handle_chat_event(
                         reply += f"\n{pushed}"
         blank = await blank_tasks_for(session, op_client, settings, employee, today)
         if blank:
-            listed = ", ".join(f"#{t.work_package_id} {t.subject}" for t in blank)
+            listed = ", ".join(f"#{t.work_package_id} {t.subject}" for t in blank[:MAX_BLANK_LISTED])
+            if len(blank) > MAX_BLANK_LISTED:
+                listed += f" and {len(blank) - MAX_BLANK_LISTED} more"
             reply += f"\nNot filled in yet: {listed}. Type DSR to fill them in."
         # The form is done with: replace it, so it cannot be submitted again. Errors above keep it open.
         return closed_form(reply)

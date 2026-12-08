@@ -1,13 +1,14 @@
 """Progress fields for an OpenProject work package, worked out from a DSR entry. Pure; no I/O.
 
 After an employee reports hours, OpenProject's own fields should match:
-- Work (estimatedTime)   = hours spent so far (all time entries) + hours remaining
+- Work (estimatedTime)   = kept when it is already set; otherwise hours spent so far (all time entries)
+                           + hours remaining
 - Remaining work         = the hours the employee says are left
-- % Complete             = spent / Work, as a whole number
-- Description            = the employee's work-done text, only when the task is completed, closed or
-                           rejected, and only when the description is still empty
+- % Complete             = (Work - remaining) / Work, as a whole number
+- Description            = the employee's work-done text, only when the task is completed, and only when the description is still empty
 
-A completed, closed or rejected task has 0 hours remaining and is 100% complete.
+A completed task (Closed, Tested, Resolved, Passed) has 0 hours remaining and is 100% complete.
+Developed (still to be tested) and Rejected (not done) are not treated as completed.
 Nothing is written when the employee gave no remaining hours and the task is not completed.
 """
 
@@ -35,6 +36,14 @@ def hours_to_duration(hours: Decimal) -> str:
     return f"PT{minutes // 60}H{minutes % 60}M"
 
 
+# Developed and Rejected leave the bot's task list, but the work is not 100% complete.
+NOT_DONE_STATUS_IDS = frozenset({8, 14})
+
+
+class RemainingAboveWork(Exception):
+    """The remaining hours are more than the Work estimate already set on the task."""
+
+
 @dataclass(frozen=True)
 class ProgressValues:
     work_hours: Decimal
@@ -43,21 +52,25 @@ class ProgressValues:
 
 
 def progress_values(*, spent_hours: Decimal, remaining_hours: Decimal | None,
-                    completed: bool) -> ProgressValues | None:
-    """What to write, or None when there is nothing to write."""
+                    completed: bool, estimate: Decimal | None = None) -> ProgressValues | None:
+    """What to write, or None when there is nothing to write. An estimate already set is kept.
+
+    Raises RemainingAboveWork when the remaining hours do not fit in that estimate."""
     if completed:
         remaining = Decimal(0)
     elif remaining_hours is None:
         return None
     else:
         remaining = remaining_hours
-    work = spent_hours + remaining
+    work = estimate if estimate else spent_hours + remaining
+    if remaining > work:
+        raise RemainingAboveWork
     if remaining == 0:
         percent = 100
     elif work <= 0:
         percent = 0
     else:
-        percent = int((spent_hours / work * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+        percent = min(99, int(((work - remaining) / work * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)))
     return ProgressValues(work_hours=work, remaining_hours=remaining, percent=max(0, min(100, percent)))
 
 

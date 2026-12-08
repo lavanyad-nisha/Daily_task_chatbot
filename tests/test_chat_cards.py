@@ -205,3 +205,30 @@ def test_hours_outside_the_range_are_an_error():
     for raw in ("-1", "25"):
         parsed = parse_dsr_form(_form(hours_2481=raw, work_2481="x"), ALLOWED)
         assert parsed.entries == [] and "above 0 and at most 24" in parsed.errors[0]
+
+
+def _widget_count(card):
+    return sum(len(s["widgets"]) for s in card["cardsV2"][0]["card"]["sections"])
+
+
+def test_a_long_task_list_stays_within_chats_widget_limit_and_keeps_the_submit_button():
+    from daily_task_bot.domain.chat_cards import fit_form
+    groups = ["NO_DUE"] * 70 + ["DUE_SOON"] * 5 + ["OVERDUE"] * 5
+    tasks = [CardTask(i, f"Task {i}", "New", None, g, f"Client {i % 9}") for i, g in enumerate(groups, 1)]
+    shown, ranked = fit_form(tasks, frozenset({1}))
+    assert {t.work_package_id for t in shown} == {t.work_package_id for t in ranked}
+    ids = {t.work_package_id for t in shown}
+    assert 1 in ids and set(range(71, 81)) <= ids  # saved today, then overdue and due soon
+    card = build_dsr_card(employee_name="Asha", dsr_date=date(2026, 12, 8), tasks=shown, status_choices=[],
+                          hidden=len(tasks) - len(shown))
+    assert _widget_count(card) <= 100
+    assert "buttonList" in card["cardsV2"][0]["card"]["sections"][-1]["widgets"][0]
+    assert f"{len(tasks) - len(shown)} more open tasks" in str(card)
+
+
+def test_hours_that_are_not_real_numbers_are_errors_not_crashes():
+    def box(value):
+        return {"stringInputs": {"value": [value]}}
+    for hours, remaining in (("nan", "1"), ("1", "nan")):
+        parsed = parse_dsr_form({"hours_5": box(hours), "work_5": box("x"), "remhours_5": box(remaining)}, frozenset())
+        assert parsed.errors and not parsed.entries

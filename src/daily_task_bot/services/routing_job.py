@@ -158,14 +158,7 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
         routes = load_routes(session)
         for employee in employees:
             lines = await _lines_for(session, op_client, employee, day, statuses)
-            already_posted_today = session.scalar(select(RoutedPost.id).where(
-                RoutedPost.employee_id == employee.id, RoutedPost.post_date == day).limit(1)) is not None
-            if not already_posted_today:
-                # Changes made in OpenProject itself go out with the first post of the day. Once the
-                # employee has a post today, later cycles do not re-read OpenProject for them.
-                lines = merge_status_changes(
-                    lines, await status_changes_for(op_client, settings, employee, day, statuses), projects)
-            if not lines:
+            if not lines:  # no DSR: nothing is posted, not even status changes
                 report["skipped"] += 1
                 continue
             done_spaces = set(session.scalars(select(RoutedPost.space_id).where(
@@ -181,6 +174,12 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
                 report["already_posted"] += 1
                 continue
             report["employees"] += 1
+            if not done_spaces:
+                # Changes made in OpenProject itself go out with the first post of the day. They are read
+                # only when there is a post to send: this job runs every minute until midnight.
+                lines = merge_status_changes(
+                    lines, await status_changes_for(op_client, settings, employee, day, statuses), projects)
+                project_spaces, labels = resolve_project_spaces(session, projects, {l.project_id for l in lines})
             summaries = {}
             method_of = {}
             for line in lines:
