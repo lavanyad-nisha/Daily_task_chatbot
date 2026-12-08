@@ -91,7 +91,27 @@ def test_render_shows_remaining_note_and_mismatch_lines():
 def test_render_with_no_open_tasks_says_so():
     plan = build_next_day_plan(run_date=RUN, open_assignments=[],
                                previous_dsr_date=None, previous_entries={})
-    assert "No open tasks due today or overdue." in render_next_day_plan(plan, "Asha")
+    assert "No open tasks assigned to you." in render_next_day_plan(plan, "Asha")
+
+
+def test_plan_groups_by_client_then_overdue_due_today_and_no_due_date():
+    from daily_task_bot.clients.openproject import ProjectRecord
+    projects = [ProjectRecord(1, "GPL", None), ProjectRecord(2, "Phase 2", 1), ProjectRecord(3, "L&T", None)]
+
+    def task(id_, project_id, name, due):
+        return WorkPackage(id=id_, subject=f"Task {id_}", status_name="New", status_is_closed=False,
+                           project_id=project_id, project_name=name, due_date=due)
+
+    plan = build_next_day_plan(
+        run_date=RUN, previous_dsr_date=None, previous_entries={}, projects=projects,
+        open_assignments=[task(1, 3, "L&T", RUN), task(2, 1, "GPL", None), task(3, 2, "Phase 2", date(2026, 11, 10)),
+                          task(4, 1, "GPL", RUN)])
+    text = render_next_day_plan(plan, "Asha")
+    assert text.index("*GPL*") < text.index("*L&T*")
+    gpl = text[text.index("*GPL*"):text.index("*L&T*")]
+    assert gpl.index("Overdue:") < gpl.index("Due today:") < gpl.index("No due date:")
+    assert "- #3 Task 3 [Phase 2] (New)" in gpl  # sub-project beside the task, under its client
+    assert "- #2 Task 2 (New)" in gpl.split("No due date:")[1]
 
 
 # ---- previous DSR lookup (rolled back) -------------------------------------------

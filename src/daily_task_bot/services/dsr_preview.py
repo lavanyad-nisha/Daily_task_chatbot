@@ -19,6 +19,8 @@ class PreviewLine:
     hours: Decimal
     work_done: str
     note: str | None = None  # why the project is unknown, e.g. "work package not visible"
+    external: bool = False  # a status change made in OpenProject, not a DSR entry; work_done holds the text
+    status_note: str | None = None  # a DSR entry whose status was also changed in OpenProject
 
 
 @dataclass

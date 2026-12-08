@@ -19,7 +19,7 @@ from daily_task_bot.config import Settings
 from daily_task_bot.db.models import DsrSubmission, Employee, RoutedPost
 from daily_task_bot.services.chat_reminders import _already_sent, morning_text_for
 from daily_task_bot.services.routed_posting import plan_routed_posts
-from daily_task_bot.services.routing_job import _lines_for
+from daily_task_bot.services.routing_job import _lines_for, merge_status_changes, status_changes_for
 from daily_task_bot.services.routing_sync import load_routes, roles_by_project
 from daily_task_bot.services.routing_targets import load_projects, resolve_project_spaces
 from daily_task_bot.services.summarizer import summarize
@@ -38,14 +38,17 @@ async def project_summaries_text(session: Session, op_client: Any, settings: Set
                                  employee: Employee, today: date) -> str:
     """The 20:30 summaries for this employee, as they would be posted. Nothing is sent."""
     statuses = await op_client.get_statuses()
-    lines = await _lines_for(session, op_client, employee, today, statuses)
+    lines = merge_status_changes(
+        await _lines_for(session, op_client, employee, today, statuses),
+        await status_changes_for(op_client, settings, employee, today, statuses))
     if not lines:
-        return "No DSR saved for today, so nothing would be posted."
+        return "No DSR saved and no status change in OpenProject today, so nothing would be posted."
     projects = await load_projects(op_client)
     project_spaces, labels = resolve_project_spaces(session, projects, {line.project_id for line in lines})
     # Rule-based summaries only: no paid AI call per test message, and Chat's reply time limit
     # (about 30 seconds) is not at risk. The live 20:30 run uses AI first, so its wording can differ.
-    summaries = {line.work_package_id: summarize(line.work_done, None).text for line in lines}
+    summaries = {line.work_package_id: summarize(line.work_done, None).text for line in lines
+                 if not line.external}
     plan = plan_routed_posts(
         employee_name=employee.name, dsr_date=today, lines=lines,
         roles_by_project=roles_by_project(session, employee.id), routes=load_routes(session),
@@ -73,7 +76,8 @@ async def simulate_at(session: Session, op_client: Any, settings: Settings, empl
         # Only this admin's tasks: reading every open task could pass Chat's reply time limit.
         packages = await op_client.get_open_work_packages(statuses, settings.openproject_project_ids or None,
                                                           assignee_id=employee.openproject_user_id)
-        text = morning_text_for(session, settings, employee, today, statuses, packages)
+        projects = await load_projects(op_client)
+        text = morning_text_for(session, settings, employee, today, statuses, packages, projects)
         sent = (" (already sent to you today, so the real job will not send it again)"
                 if _already_sent(session, employee.id, "morning", today) else ", would be sent to you")
         sections.append(f"[{morning} morning plan{sent}]\n{text}")

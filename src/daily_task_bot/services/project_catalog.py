@@ -59,6 +59,25 @@ def ancestor_ids(projects: Iterable[ProjectRecord], project_id: int) -> list[int
     return chain
 
 
+def client_and_sub(projects: Iterable[ProjectRecord], project_id: int | None,
+                   project_name: str | None) -> tuple[str, str | None]:
+    """(client, sub-project) for a task's project. The client is the top-level project above it.
+
+    The sub-project is the task's own project name, or None when the task sits directly in the client.
+    A project the list does not know is its own client, under its name from the task.
+    """
+    by_id = {p.id: p for p in projects}
+    project = by_id.get(project_id) if project_id is not None else None
+    if project is None:
+        return (project_name or "Other", None)
+    root = project
+    seen = {root.id}
+    while root.parent_id is not None and root.parent_id in by_id and root.parent_id not in seen:
+        root = by_id[root.parent_id]
+        seen.add(root.id)
+    return (root.name, None if root.id == project.id else project.name)
+
+
 class ProjectCatalog:
     """Holds the project list for CACHE_SECONDS. `fetch` is an async function that returns the list."""
 
