@@ -6,17 +6,19 @@ Card structure follows the Chat API cardsV2 format. Each assigned task gets:
 - remaining hours (number, optional): written to OpenProject's Remaining work, Work and % Complete
 - remaining work (multi-line note, optional)
 - status (dropdown of approved statuses, "No change" by default)
+- due date (date picker, filled with the current due date; a different date changes it in OpenProject)
 
 Form input names encode the work package ID, so the submission can be mapped back exactly.
 """
 
 import html
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 SUBMIT_FUNCTION = "submit_dsr"
+SET_DATES_FUNCTION = "set_dates"
 NO_CHANGE = ""
 
 
@@ -40,6 +42,61 @@ def status_field(wp_id: int) -> str:
     return f"status_{wp_id}"
 
 
+def due_field(wp_id: int) -> str:
+    return f"due_{wp_id}"
+
+
+def start_field(wp_id: int) -> str:
+    return f"start_{wp_id}"
+
+
+def _date_picker(name: str, label: str, current: date | None) -> dict[str, Any]:
+    picker: dict[str, Any] = {"name": name, "label": label, "type": "DATE_ONLY"}
+    if current:
+        picker["valueMsEpoch"] = str(int(datetime(current.year, current.month, current.day,
+                                                  tzinfo=UTC).timestamp() * 1000))
+    return {"dateTimePicker": picker}
+
+
+def dates_section(task: "CardTask") -> dict[str, Any]:
+    """The small "Due" row under a task. Folded away until opened; open, it shows the start date on the left
+    and the end (due) date on the right, each set to what the task has now (blank when it has none).
+    The Set button sends the picked dates to OpenProject at once, for this task only, without submitting the
+    form. A date picked differently from what the task has is also changed when the form is submitted."""
+    wp = task.work_package_id
+    columns = {"columns": {"columnItems": [
+        {"horizontalSizeStyle": "FILL_AVAILABLE_SPACE", "widgets": [
+            _date_picker(start_field(wp), "Start date", task.start_date)]},
+        {"horizontalSizeStyle": "FILL_AVAILABLE_SPACE", "widgets": [
+            _date_picker(due_field(wp), "End date", task.due_date)]},
+    ]}}
+    set_button = {"buttonList": {"buttons": [{
+        "text": "Set",
+        "onClick": {"action": {"function": SET_DATES_FUNCTION, "parameters": [{"key": "task", "value": str(wp)}]}},
+    }]}}
+    return {"header": f"Due · {due_label(task.due_date).removeprefix('due ')}", "collapsible": True,
+            "uncollapsibleWidgetsCount": 0, "widgets": [columns, set_button]}
+
+
+def date_from_inputs(form_inputs: dict[str, Any], name: str) -> date | None:
+    """The date picked in one picker, or None when it was left empty.
+
+    Chat sends a date-only pick as milliseconds since the epoch. Half a day is added before the date is
+    read, so a value at midnight in either UTC or local time lands on the day that was picked."""
+    raw = (form_inputs.get(name) or {}).get("dateInput") or {}
+    ms = raw.get("msSinceEpoch")
+    if ms in (None, ""):
+        return None
+    try:
+        return datetime.fromtimestamp((int(ms) + 12 * 3600 * 1000) / 1000, tz=UTC).date()
+    except (ValueError, OverflowError, OSError):
+        raise ValueError("not a date") from None
+
+
+def due_from_inputs(form_inputs: dict[str, Any], wp_id: int) -> date | None:
+    return date_from_inputs(form_inputs, due_field(wp_id))
+
+
 @dataclass(frozen=True)
 class CardTask:
     work_package_id: int
@@ -51,6 +108,7 @@ class CardTask:
     sub_project: str | None = None  # the task's own project when it sits under the client (heading: "client > project")
     lock_version: int | None = None  # used to ask OpenProject which statuses this task may move to
     status_ids: tuple[int, ...] | None = None  # statuses OpenProject allows for this task; None = unknown
+    start_date: date | None = None
 
 
 REMAINING_HOURS_LABEL = "Remaining hours (number, optional)"
@@ -116,7 +174,7 @@ class StatusChoice:
 MAX_CARD_WIDGETS = 100
 MAX_CARD_BYTES = 30_000
 _FIXED_WIDGETS = 3  # greeting, the "more tasks" note, the Submit button
-_WIDGETS_PER_TASK = 6
+_WIDGETS_PER_TASK = 10  # the task line, five boxes, the status list, the start and end date pickers, the Set button
 _FORM_PRIORITY = {"OVERDUE": 0, "DUE_SOON": 1, "NO_DUE": 2}
 
 
@@ -199,6 +257,8 @@ def build_dsr_card(
     )]
     if not tasks:
         intro.append(_text("You have no open tasks assigned to you."))
+    if prefill:
+        intro.append(_text("Tasks you already reported today are filled in. Add the rest, then submit."))
     if hidden:
         intro.append(_text(f"{hidden} more open {'task is' if hidden == 1 else 'tasks are'} not on this form, because "
                            "Chat limits its size. Type TASKS to see them all, then UPDATE and the task number "
@@ -208,8 +268,7 @@ def build_dsr_card(
     for heading, date_sections in project_sections(tasks, due_soon_header(window_days)):
         first = True
         for header, group in date_sections:
-            widgets: list[dict[str, Any]] = []
-            for task in group:
+            for index, task in enumerate(group):
                 wp = task.work_package_id
                 saved = prefill.get(wp, {})
                 saved_status = saved.get("status")
@@ -219,7 +278,7 @@ def build_dsr_card(
                 ]
                 detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
                 text = _styled(task.subject, bold=True) + " " + _styled(f"({detail})", COLOR_NOTE)
-                widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": text}})
+                widgets: list[dict[str, Any]] = [{"decoratedText": {"topLabel": f"#{wp}", "text": text}}]
                 widgets.append({"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE",
                                                          saved.get("hours"))})
                 widgets.append({"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE",
@@ -230,14 +289,15 @@ def build_dsr_card(
                                                          "MULTIPLE_LINE", saved.get("remaining"))})
                 widgets.append({"selectionInput": {"name": status_field(wp), "label": "Status",
                                                    "type": "DROPDOWN", "items": choice_items}})
-            section: dict[str, Any] = {"widgets": widgets}
-            if heading and first:  # the project title heads the first section of its tasks
-                section["header"] = heading
-            first = False
-            if header:  # a coloured heading inside the section, which Chat renders as formatted text
-                colour = {OVERDUE_HEADER: COLOR_OVERDUE, NO_DUE_HEADER: COLOR_NOTE}.get(header, COLOR_SOON)
-                widgets.insert(0, _styled_text(header, colour, bold=True))
-            sections.append(section)
+                if header and index == 0:  # a coloured heading inside the section, which Chat renders as formatted text
+                    colour = {OVERDUE_HEADER: COLOR_OVERDUE, NO_DUE_HEADER: COLOR_NOTE}.get(header, COLOR_SOON)
+                    widgets.insert(0, _styled_text(header, colour, bold=True))
+                section: dict[str, Any] = {"widgets": widgets}
+                if heading and first:  # the project title heads the first section of its tasks
+                    section["header"] = heading
+                first = False
+                sections.append(section)
+                sections.append(dates_section(task))  # the small "Due" row: start and end date
     if tasks:
         sections.append({"widgets": [{"buttonList": {"buttons": [{
             "text": "Submit DSR",
@@ -265,6 +325,8 @@ class ParsedEntry:
 class ParsedForm:
     entries: list[ParsedEntry] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Every date picked, by task: (start, end). The caller keeps only those that differ from the task.
+    picked_dates: dict[int, tuple[date | None, date | None]] = field(default_factory=dict)
 
 
 def _value(form_inputs: dict[str, Any], name: str) -> str:
@@ -290,6 +352,19 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
         if name.startswith("hours_") and name.split("_", 1)[1].isdigit()
     })
     for wp in wp_ids:
+        picks: list[date | None] = []
+        for label, name in (("start", start_field(wp)), ("end", due_field(wp))):
+            try:
+                picked = date_from_inputs(form_inputs, name)
+            except ValueError:
+                result.errors.append(f"{label} date for #{wp} is not a valid date")
+                picked = None
+            if picked is not None and not date(2000, 1, 1) <= picked <= date(2100, 12, 31):
+                result.errors.append(f"{label} date for #{wp} must be between 2000 and 2100")
+                picked = None
+            picks.append(picked)
+        if any(picks):
+            result.picked_dates[wp] = (picks[0], picks[1])
         raw_hours = _value(form_inputs, hours_field(wp))
         if not raw_hours:
             continue
@@ -435,14 +510,14 @@ def build_task_form_card(
                                   saved.get("remaining"))},
         {"selectionInput": {"name": status_field(wp), "label": "Status", "type": "DROPDOWN",
                             "items": choice_items}},
-        {"buttonList": {"buttons": [{
-            "text": "Save",
-            "onClick": {"action": {"function": SUBMIT_FUNCTION,
-                                   "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()}]}},
-        }]}},
     ]
+    save = {"buttonList": {"buttons": [{
+        "text": "Save",
+        "onClick": {"action": {"function": SUBMIT_FUNCTION,
+                               "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()}]}},
+    }]}}
     return {"cardsV2": [{"cardId": f"task-form-{wp}", "card": {
         "header": {"title": f"Update task #{wp}",
                    "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
-        "sections": [{"widgets": widgets}],
+        "sections": [{"widgets": widgets}, dates_section(task), {"widgets": [save]}],
     }}]}

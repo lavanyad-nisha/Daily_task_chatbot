@@ -225,7 +225,7 @@ def test_evening_reminder_is_sent_once_per_day_and_logged(engine):
 
 
 @pytest.mark.usefixtures("cleanup")
-def test_evening_reminder_is_not_sent_once_the_dsr_exists(engine):
+def test_evening_reminder_is_still_sent_after_a_mid_day_update(engine):
     factory = make_session_factory(engine)
     with factory() as s:
         emp = _employee(s)
@@ -233,7 +233,7 @@ def test_evening_reminder_is_not_sent_once_the_dsr_exists(engine):
         s.commit()
     gchat = FakeGChat()
     result = asyncio.run(send_evening_reminders(factory, _settings(), FakeOpenProject(), gchat, now=NOW))
-    assert result["sent"] == 0 and gchat.cards == []
+    assert result["sent"] == 1 and len(gchat.cards) == 1
 
 
 def test_reminders_do_nothing_while_external_writes_are_disabled():

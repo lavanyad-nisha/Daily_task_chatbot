@@ -2,10 +2,10 @@
 
 Rules:
 - Management alone assigns tasks in OpenProject. The bot never creates, reassigns or deletes a
-  work package, and never edits anything except a work package's status and its progress fields
+  work package, and never edits anything except a work package's status, its dates and its progress fields
   (Work, Remaining work, % Complete, and the Description of a completed, closed or rejected task).
 - The bot creates time entries. It never edits or deletes them.
-- The only OpenProject writes are: POST a time entry, and PATCH a work package (status, or progress).
+- The only OpenProject writes are: POST a time entry, and PATCH a work package (status, dates, or progress).
 """
 
 import inspect
@@ -47,21 +47,29 @@ def test_patch_is_used_only_by_the_status_update_in_the_openproject_client():
             assert path.name == "openproject.py", f"PATCH found in {path.name}"
     assert text_of_method("update_work_package_status").count('"PATCH"') == 1
     assert text_of_method("update_work_package_progress").count('"PATCH"') == 1
+    assert text_of_method("update_work_package_dates").count('"PATCH"') == 1
 
 
-def test_only_two_work_package_mutation_methods_exist_status_and_progress():
+def test_only_three_work_package_mutation_methods_exist_status_dates_and_progress():
     mutators = [
         name for name, _ in inspect.getmembers(OpenProjectClient, inspect.isfunction)
         if re.search(r"(create|update|assign|reassign|delete|move|patch|edit)", name, re.IGNORECASE)
         and "work_package" in name.lower()
     ]
-    assert sorted(mutators) == ["update_work_package_progress", "update_work_package_status"], mutators
+    assert sorted(mutators) == ["update_work_package_dates", "update_work_package_progress",
+                                "update_work_package_status"], mutators
 
 
 def test_the_progress_patch_body_is_limited_to_the_progress_fields():
     body = text_of_method("update_work_package_progress")
     keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
     assert keys <= {"lockVersion", "estimatedTime", "remainingTime", "percentageDone", "description", "raw"}, keys
+
+
+def test_the_dates_patch_body_is_limited_to_the_two_dates():
+    body = text_of_method("update_work_package_dates")
+    keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
+    assert keys <= {"lockVersion", "startDate", "dueDate"}, keys
 
 
 def test_the_status_patch_body_is_limited_to_the_status():
