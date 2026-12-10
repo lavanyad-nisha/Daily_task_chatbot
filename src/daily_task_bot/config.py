@@ -3,6 +3,7 @@
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr
@@ -30,6 +31,8 @@ class Settings(BaseSettings):
     free_text_updates: bool = False
     # TASKS and the DSR card list overdue tasks and tasks due within this many days, counting today.
     task_window_days: int = Field(default=7, ge=1, le=31)
+    # DSR form: "pages" = one task per card with Back / Save / Next; "single" = every task on one long form.
+    dsr_form_style: Literal["pages", "single"] = "pages"
 
     # Anthropic (Claude Haiku 5.5 for DSR summaries). Read from ANTHROPIC_API_KEY, not DTB_-prefixed.
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")

@@ -564,3 +564,124 @@ def build_task_form_card(
                    "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": [{"widgets": widgets}, dates_section(task), {"widgets": [save]}],
     }}]}
+
+
+# ---- one task per card, with Back / Save / Next ---------------------------------------------------------
+
+PAGE_FUNCTION = "dsr_page"  # every button on a task card; the "do" parameter says what it does
+PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN = "save", "next", "back", "finish", "open"
+PAGE_ACTIONS = frozenset({PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN})
+COLOR_OK = "#2F855A"  # muted green
+MAX_SUMMARY_TASKS = 10  # tasks named on the finish card
+
+
+def _page_button(text: str, dsr_date: date, wp_id: int, action: str, task: "CardTask | None" = None,
+                 filled: bool = False) -> dict[str, Any]:
+    """A button on a task card. A button that saves carries the dates the card showed, so only dates the person
+    changed on the card are sent."""
+    parameters = [{"key": "dsr_date", "value": dsr_date.isoformat()}, {"key": "task", "value": str(wp_id)},
+                  {"key": "do", "value": action}]
+    if task is not None:
+        parameters.append({"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])})
+    button: dict[str, Any] = {"text": text, "onClick": {"action": {"function": PAGE_FUNCTION,
+                                                                    "parameters": parameters}}}
+    if filled:
+        button["type"] = "FILLED"
+    return button
+
+
+def typed_values(form_inputs: dict[str, Any], wp_id: int) -> dict[str, str | None]:
+    """What was typed in one task's boxes, in the shape of a saved entry. Used to keep the boxes filled when
+    a save is refused, so the person fixes the value instead of typing everything again."""
+    status = _value(form_inputs, status_field(wp_id))
+    return {"hours": _value(form_inputs, hours_field(wp_id)) or None,
+            "work": _value(form_inputs, work_field(wp_id)) or None,
+            "remaining_hours": _value(form_inputs, remaining_hours_field(wp_id)) or None,
+            "remaining": _value(form_inputs, remaining_field(wp_id)) or None,
+            "status": status if status and status != NO_CHANGE else None}
+
+
+def build_task_page_card(
+    *, employee_name: str, dsr_date: date, task: CardTask, position: int, total: int, saved_count: int,
+    status_choices: list[StatusChoice], saved: dict[str, str | None] | None = None, is_saved: bool = False,
+    openproject_url: str | None = None, note: str | None = None, note_ok: bool = True,
+) -> dict[str, Any]:
+    """One task of today's DSR on its own card. Save stores this task at once; Back and Next move between
+    tasks and store whatever was typed first. Returns the message body."""
+    saved = saved or {}
+    wp = task.work_package_id
+    saved_status = saved.get("status")
+    choice_items = [{"text": "No change", "value": NO_CHANGE, "selected": saved_status is None}] + [
+        {"text": c.name, "value": str(c.status_id), "selected": str(c.status_id) == saved_status}
+        for c in choices_for(task, status_choices)
+    ]
+    progress = f"Task {position} of {total}  ·  {saved_count} saved"
+    widgets: list[dict[str, Any]] = [_styled_text(progress, COLOR_NOTE)]
+    if note:
+        lines = "<br>".join(_styled(line, COLOR_OK if note_ok else COLOR_OVERDUE) for line in note.split("\n"))
+        widgets.append(_text(lines))
+    elif is_saved:
+        widgets.append(_styled_text("✓ Reported today. Change a box and press Save to update it.", COLOR_OK))
+    heading = project_heading(task.client, task.sub_project)
+    if heading:
+        widgets.append({"decoratedText": {"topLabel": "Project", "text": _styled(heading)}})
+    detail = f"{task.status_name}, {due_label(task.due_date)}" if task.group else task.status_name
+    widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": _styled(task.subject, bold=True) + " "
+                                      + _styled(f"({detail})", COLOR_NOTE)}})
+    if openproject_url:
+        widgets.append(_text('<a href="' + html.escape(f"{openproject_url.rstrip('/')}/work_packages/{wp}",
+                                                       quote=True) + '">Open in OpenProject</a>'))
+    widgets += [
+        {"textInput": _text_input(hours_field(wp), "Hours worked", "SINGLE_LINE", saved.get("hours"))},
+        {"textInput": _text_input(work_field(wp), "Work done", "MULTIPLE_LINE", saved.get("work"))},
+        {"textInput": _text_input(remaining_hours_field(wp), REMAINING_HOURS_LABEL, "SINGLE_LINE",
+                                  saved.get("remaining_hours"))},
+        {"textInput": _text_input(remaining_field(wp), REMAINING_NOTE_LABEL, "MULTIPLE_LINE",
+                                  saved.get("remaining"))},
+        {"selectionInput": {"name": status_field(wp), "label": "Status", "type": "DROPDOWN",
+                            "items": choice_items}},
+    ]
+    buttons = []
+    if position > 1:
+        buttons.append(_page_button("Back", dsr_date, wp, PAGE_BACK, task))
+    buttons.append(_page_button("Save", dsr_date, wp, PAGE_SAVE, task, filled=True))
+    buttons.append(_page_button("Next" if position < total else "Finish", dsr_date, wp,
+                                PAGE_NEXT if position < total else PAGE_FINISH, task))
+    return {"cardsV2": [{"cardId": f"dsr-task-{wp}", "card": {
+        "header": {"title": "Daily status report", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
+        "sections": [{"widgets": widgets}, dates_section(task),
+                     {"widgets": [{"buttonList": {"buttons": buttons}}]}],
+    }}]}
+
+
+def build_dsr_summary_card(
+    *, employee_name: str, dsr_date: date, total: int, saved_count: int, missing: list[CardTask],
+    last_task_id: int | None, note: str | None = None,
+) -> dict[str, Any]:
+    """The last card: how many tasks are saved and which are not filled in yet, with a way back."""
+    if total == 0:
+        widgets = [_text("You have no open tasks assigned to you.")]
+    else:
+        widgets = [_styled_text(f"{saved_count} of {total} tasks saved for {dsr_date.isoformat()}.", bold=True)]
+        if note:
+            widgets.insert(0, _styled_text(note, COLOR_OK))
+        if missing:
+            shown = missing[:MAX_SUMMARY_TASKS]
+            listed = "<br>".join(f"#{t.work_package_id} {html.escape(t.subject, quote=False)}" for t in shown)
+            more = f"<br>and {len(missing) - len(shown)} more" if len(missing) > len(shown) else ""
+            widgets.append(_text("Not filled in yet:<br>" + listed + more))
+        else:
+            widgets.append(_text("Every task on your list has been reported. Thank you."))
+    buttons = []
+    if missing:
+        buttons.append(_page_button("Go to first unreported task", dsr_date, missing[0].work_package_id,
+                                    PAGE_OPEN, filled=True))
+    if last_task_id is not None:
+        buttons.append(_page_button("Back", dsr_date, last_task_id, PAGE_OPEN))
+    sections: list[dict[str, Any]] = [{"widgets": widgets}]
+    if buttons:
+        sections.append({"widgets": [{"buttonList": {"buttons": buttons}}]})
+    return {"cardsV2": [{"cardId": "dsr-summary", "card": {
+        "header": {"title": "Daily status report", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
+        "sections": sections,
+    }}]}
