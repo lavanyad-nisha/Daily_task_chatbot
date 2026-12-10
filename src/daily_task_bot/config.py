@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     task_window_days: int = Field(default=7, ge=1, le=31)
     # DSR form: "pages" = one task per card with Back / Save / Next; "single" = every task on one long form.
     dsr_form_style: Literal["pages", "single"] = "pages"
+    # Reassigning a task to someone else from Chat (a Reassign row on each task card). Off until the TL approves
+    # the write. Needs DTB_DSR_FORM_STYLE=pages and live writes.
+    reassign_enabled: bool = False
 
     # Anthropic (Claude Haiku 5.5 for DSR summaries). Read from ANTHROPIC_API_KEY, not DTB_-prefixed.
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")

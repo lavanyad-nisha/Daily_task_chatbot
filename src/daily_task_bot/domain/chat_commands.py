@@ -21,6 +21,8 @@ HELP_TEXT = (
     "UPDATE [task] [hours] [work done] - record or change a task's hours and work\n"
     "STATUS [task] [status id] - set a task's status\n"
     "DSR - open today's status form\n"
+    "REASSIGN [task] - give a task to someone else\n"
+    "DUE [task] - change a task's start and end date\n"
     "PREVIEW - show where today's saved entries would be routed\n"
     "HELP - show this list"
 )
@@ -60,6 +62,14 @@ def parse_command(text: str) -> Command:
         if number is None:
             return Command("ERROR", error="Use the task ID (for example 2232) or its number from TASKS.")
         return Command("UPDATE_FORM", {"task": number})
+
+    if word in ("REASSIGN", "DUE", "DATE", "DATES"):
+        name = "REASSIGN" if word == "REASSIGN" else "DUE"
+        number = _task_number(parts[1]) if len(parts) == 2 else None
+        if number is None:
+            return Command("ERROR", error=f"Use: {name} [task], with the task ID (for example 2232) "
+                                          "or its number from TASKS.")
+        return Command(name, {"task": number})
 
     if word == "UPDATE":
         if len(parts) < 4:

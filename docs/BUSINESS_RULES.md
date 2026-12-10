@@ -2,9 +2,10 @@
 
 ## Rule
 
-Management alone assigns tasks in OpenProject. The bot never creates, assigns, reassigns or
-deletes work packages, and never changes anything on a work package except its status, its start and due dates
-and its progress fields (below).
+Management assigns tasks in OpenProject. The bot never creates or deletes work packages, and never changes
+anything on a work package except its status, its start and due dates, its progress fields (below) and, when an
+employee gives their own task to someone else (below, approved by the TL, off until `DTB_REASSIGN_ENABLED`), its
+assignee.
 The bot uses AI in two places, both with Claude Haiku 5.5 (`claude-haiku-5-5`), approved by the TL:
 summarising an employee's DSR text for the project Chat space (below), and reading free-text task
 updates in private chats (see "Free-text task updates"). Only the work-description text is
@@ -23,6 +24,9 @@ The only OpenProject writes the bot performs:
   "Due dates" below
 - updating a work package's progress fields (`PATCH /api/v3/work_packages/{id}`, body limited to the lock
   version, Work, Remaining work, % Complete and Description), see "Progress fields" below
+- changing a work package's assignee, when the assigned employee gives the task to someone else from Chat
+  (`PATCH /api/v3/work_packages/{id}`, body limited to the lock version and the new assignee), see
+  "Reassigning a task" below
 
 Status choices are limited to the list in `DTB_DSR_STATUS_CHOICES`. An empty list turns status
 updates off. Enforced by `tests/test_business_rules.py`.
@@ -180,11 +184,49 @@ what was reported. Approved by the TL on 8 Dec 2026; it widens the earlier "stat
   Rejected chosen in the same update) still gets its time entry. A task closed by
   anyone else, or closed before the update, is still refused.
 
+## Reassigning a task
+
+An employee can give one of their own tasks to someone else from Chat. It widens the write rule to the assignee,
+so it needs the TL's approval and is **off until `DTB_REASSIGN_ENABLED=true`** (default false). It also needs live
+writes and `DTB_DSR_FORM_STYLE=pages`; the old long form has no Reassign row.
+
+- **`REASSIGN [task]`** (the OpenProject ID, for example `REASSIGN 2214`, or the number from TASKS) opens a small card
+  with **only** the task, the dropdown and the Reassign button, not the DSR form. Success replaces that card with
+  "✓ #N reassigned to <name>"; a refusal keeps the card with the reason above it. Private chat only. It works
+  whatever `DTB_DSR_FORM_STYLE` is, and says "switched off" when the feature or live writes are off.
+- Each DSR task card also has a small folded **Reassign** row under the Due row: a dropdown "Give this task to" and a
+  **Reassign** button. Only that button acts; Save, Next and Back ignore the dropdown, and what was typed on the
+  card is not saved by Reassign.
+- **Who is in the dropdown:** the people OpenProject allows as assignee of that task
+  (`GET /api/v3/work_packages/{id}/available_assignees`: members of its project who can be assigned), active
+  users only, except the employee. OpenProject refuses anyone else, so offering them would only fail.
+  If OpenProject cannot be asked, the row is not shown.
+- **Checks when the button is pressed** (nothing is trusted from the card except who was picked): the feature
+  and live writes are on; a person was picked; not the employee themselves; the task is visible, open and
+  assigned to the employee; the person is in OpenProject's list for that task right now.
+- The change is sent at once. It counts only when OpenProject, read again, shows the new assignee: a request
+  OpenProject accepts but ignores is reported as not reassigned. OpenProject's own message is shown on refusal.
+- **After it works** the card is replaced in place by the task that took its place (or the summary when none
+  is left), with "✓ #N reassigned to <name>. It is no longer on your list." No new chat message. The task shows
+  on the new assignee's next list because lists read OpenProject, and OpenProject notifies them itself. On
+  failure the person stays on the card with what they typed.
+- **Hours:** the bot sends hours to OpenProject only for a task still assigned to the employee. Hours saved today
+  on a task that is then reassigned, before they reached OpenProject, may be flagged for review. The reassignment
+  is still allowed (TL decision) and the reply says so. Hours already sent are not affected.
+- **Record:** OpenProject's history shows the bot's account as the one who changed the assignee, so each
+  reassignment is also stored in `task_reassignments` (task, who gave it, to whom, when). Needs the migration
+  `b8e3f1a6c2d7`. A failure to write the record is logged and does not undo or hide the reassignment.
+- There is no undo. The new assignee, or a manager, can give the task back.
+
 ## Due dates
 
 The employee can change a task's start and end (due) date, or set them on a task that has none, from Chat.
 Needs the TL's approval: it widens the write rule from status and progress fields to also include the dates.
 
+- **`DUE [task]`** (also `DATE` or `DATES`; the task ID or its number from TASKS) opens a small card with **only** the
+  task, the start and end date pickers and **Set**, not the DSR form. Set sends the dates to OpenProject at once
+  and redraws that card in place with the new dates and the result above them (no separate message). Private chat
+  only; a task with no dates shows empty pickers.
 - Under every task on the DSR form there is a small folded **Due** row (its title shows the current end date,
   for example "Due · 15 Dec"). Opened, it shows the **start date on the left and the end date on the right**,
   each set to what the task has now (blank when it has none). The `UPDATE [task]` form has the same row.
@@ -203,10 +245,11 @@ Needs the TL's approval: it widens the write rule from status and progress field
 
 ## Not allowed (enforced in code)
 
-- Creating, assigning, reassigning or deleting work packages.
-- Changing any work-package field other than status, due date and the progress fields above.
+- Creating or deleting work packages.
+- Assigning a task that is not the employee's own, or to someone OpenProject does not allow for it.
+- Changing any work-package field other than status, dates, the progress fields and (own task only) the assignee.
 - Editing or deleting time entries.
-- Any OpenProject write other than the four listed above.
+- Any OpenProject write other than the five listed above.
 - External writes while `DTB_ALLOW_EXTERNAL_WRITES=false`.
 
 ## Routing and preview (Phase B and C)

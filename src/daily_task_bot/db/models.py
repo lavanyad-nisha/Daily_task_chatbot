@@ -140,6 +140,21 @@ class ReminderSent(Base):
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class TaskReassignment(Base):
+    """One row for every task an employee gave to someone else from Chat. OpenProject's own history shows
+    the bot's account as the one who changed the assignee, so this records who really asked."""
+
+    __tablename__ = "task_reassignments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    work_package_id: Mapped[int] = mapped_column(Integer, index=True)
+    from_employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
+    from_openproject_user_id: Mapped[int] = mapped_column(Integer)
+    to_openproject_user_id: Mapped[int] = mapped_column(Integer)
+    to_name: Mapped[str] = mapped_column(String(200))
+    reassigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class DsrSubmission(TimestampMixin, Base):
     """A versioned daily status report for one employee and one date."""
 
