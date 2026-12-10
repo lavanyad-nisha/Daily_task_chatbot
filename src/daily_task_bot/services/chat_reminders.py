@@ -1,7 +1,8 @@
 """Scheduled Chat messages: the morning plan and the evening DSR reminder, sent once per day.
 
 - Morning: the next-day plan, from open OpenProject assignments and the previous confirmed DSR.
-- Evening: the DSR form card, skipped when a submission already exists for the day.
+- Evening: the DSR form card, sent to everyone once a day, even when they already updated tasks earlier in the
+  day. The form opens with what they saved, so they only add the rest.
 - Each send is logged in reminders_sent. The unique key prevents duplicates across restarts.
 - Each employee is handled on its own, so one failure does not stop the others.
 - Nothing is sent while external writes are disabled.
@@ -15,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from daily_task_bot.config import Settings
-from daily_task_bot.db.models import DsrSubmission, Employee, ReminderSent
+from daily_task_bot.db.models import Employee, ReminderSent
 from daily_task_bot.domain.leave import is_working_day
 from daily_task_bot.domain.task_window import TaskRules, is_in_plan
 from daily_task_bot.services.chat_events import dsr_card_for, local_today
@@ -42,12 +43,6 @@ def _already_sent(session: Session, employee_id: int, kind: str, day: date) -> b
 def _mark(session: Session, employee_id: int, kind: str, day: date) -> None:
     session.add(ReminderSent(employee_id=employee_id, kind=kind, plan_date=day))
     session.flush()
-
-
-def _has_submission(session: Session, employee_id: int, day: date) -> bool:
-    return session.scalar(select(DsrSubmission.id).where(
-        DsrSubmission.employee_id == employee_id, DsrSubmission.dsr_date == day,
-    ).limit(1)) is not None
 
 
 async def _send_to(gchat: Any, chat_user_id: str, body: dict[str, Any] | str) -> None:
@@ -119,7 +114,7 @@ async def send_evening_reminders(session_factory: sessionmaker, settings: Settin
             Employee.openproject_user_id.is_not(None))).all()
         employees = [e for e in employees if e.chat_user_id in set(settings.pilot_chat_user_ids)]
         for employee in employees:
-            if _already_sent(session, employee.id, "evening", today) or _has_submission(session, employee.id, today):
+            if _already_sent(session, employee.id, "evening", today):
                 counts["skipped"] += 1
                 continue
             try:

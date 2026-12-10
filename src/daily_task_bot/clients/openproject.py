@@ -105,6 +105,7 @@ class OpenProjectHttpError(OpenProjectError):
     def __init__(self, status: int, identifier: str | None, message: str | None):
         self.status = status
         self.identifier = identifier
+        self.message = message
         super().__init__(f"OpenProject returned {status} {identifier or ''}: {message or ''}".strip())
 
 
@@ -349,6 +350,19 @@ class OpenProjectClient:
         }
         if description is not None:
             body["description"] = {"raw": description}
+        await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
+
+    async def update_work_package_dates(self, work_package_id: int, *, lock_version: int,
+                                        start_date: date | None = None, due_date: date | None = None) -> None:
+        """PATCH the start and/or due date of one work package. The body carries only the lock version and
+        the dates that were given."""
+        if not self._writes_enabled:
+            raise WritesDisabledError("writes are disabled for this client; no request was sent")
+        body: dict[str, Any] = {"lockVersion": lock_version}
+        if start_date is not None:
+            body.update({"startDate": start_date.isoformat()})
+        if due_date is not None:
+            body.update({"dueDate": due_date.isoformat()})
         await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
 
     async def get_statuses(self) -> dict[int, Status]:

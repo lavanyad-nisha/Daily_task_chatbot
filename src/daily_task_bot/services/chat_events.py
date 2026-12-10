@@ -27,6 +27,7 @@ from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee
 from daily_task_bot.domain.chat_cards import (
     CANCEL_UPDATE_FUNCTION,
     CONFIRM_UPDATE_FUNCTION,
+    SET_DATES_FUNCTION,
     SUBMIT_FUNCTION,
     MAX_CARD_BYTES,
     CardTask,
@@ -35,11 +36,17 @@ from daily_task_bot.domain.chat_cards import (
     build_task_form_card,
     build_update_card,
     project_sections,
+    SHOWN_DATES_PARAM,
+    changed_picks,
     closed_form,
+    decode_shown_dates,
     due_label,
     fit_form,
+    date_from_inputs,
+    due_field,
     parse_dsr_form,
     parse_update_form,
+    start_field,
 )
 from daily_task_bot.domain.chat_commands import HELP_TEXT, parse_command
 from daily_task_bot.domain.task_window import (
@@ -166,7 +173,8 @@ async def task_overview(op_client: Any, employee: Employee, settings: Settings, 
 
     def card(wp, group=None) -> CardTask:
         client, sub = client_and_sub(projects, wp.project_id, wp.project_name)
-        return CardTask(wp.id, wp.subject, wp.status_name, wp.due_date, group, client, sub, wp.lock_version)
+        return CardTask(wp.id, wp.subject, wp.status_name, wp.due_date, group, client, sub, wp.lock_version,
+                        start_date=wp.start_date)
 
     listed = [card(wp, g) for wp in mine if (g := window_group(wp, today, rules)) is not None]
     listed.sort(key=lambda t: ((t.client or "").casefold(), (t.sub_project or "").casefold(), _GROUP_ORDER[t.group],
@@ -358,6 +366,93 @@ async def _push_status_for(session: Session, op_client: Any, settings: Settings,
     if result.action == "failed_permanent":
         return f"Saved, but OpenProject did not accept the status for {task}: {result.detail}"
     return f"Saved. Status for {task}: {result.action}."
+
+
+async def apply_date_changes(op_client: Any, settings: Settings, employee: Employee,
+                             picked: dict[int, tuple[date | None, date | None]]) -> list[str]:
+    """Send the start and end dates people picked to OpenProject; one reply line per task that changed.
+
+    `picked` maps a task to (start, end), each None when its picker was empty. A date equal to the task's
+    current one is not a change and says nothing. Each task is checked first: visible, open and assigned to
+    this person, and the end date may not be before the start date. Nothing is sent unless live writes are
+    on. One task failing does not stop the others.
+    """
+    lines: list[str] = []
+    if not picked:
+        return lines
+    statuses = await op_client.get_statuses()
+    for wp_id, (new_start, new_due) in sorted(picked.items()):
+        task = f"#{wp_id}"
+        try:
+            detail = await op_client.get_work_package(wp_id, statuses)
+            if detail is None:
+                lines.append(f"Dates not changed: {task} is not visible in OpenProject.")
+                continue
+            start = new_start if new_start is not None and new_start != detail.start_date else None
+            due = new_due if new_due is not None and new_due != detail.due_date else None
+            if start is None and due is None:
+                continue
+            effective = (start or detail.start_date, due or detail.due_date)
+            if detail.assignee_id != employee.openproject_user_id:
+                lines.append(f"Dates not changed: {task} is not assigned to you.")
+            elif detail.status_is_closed:
+                lines.append(f"Dates not changed: {task} is closed.")
+            elif effective[0] is not None and effective[1] is not None and effective[1] < effective[0]:
+                lines.append(f"Dates not changed: {task} would end on {_day(effective[1])}, before it starts on "
+                             f"{_day(effective[0])}.")
+            elif not immediate_status_enabled(settings):
+                lines.append(f"Dates not changed: {task} - changes to OpenProject are switched off here.")
+            elif detail.lock_version is None:
+                lines.append(f"Dates not changed: {task} could not be read from OpenProject. Try again.")
+            else:
+                await op_client.update_work_package_dates(wp_id, lock_version=detail.lock_version,
+                                                          start_date=start, due_date=due)
+                parts = []
+                for label, new, old in (("start", start, detail.start_date), ("due", due, detail.due_date)):
+                    if new is not None:
+                        parts.append(f"{label} date changed from {_day(old)} to {_day(new)}" if old
+                                     else f"{label} date set to {_day(new)}")
+                lines.append(f"Updated in OpenProject: {task} " + " and ".join(parts) + ".")
+        except Exception as exc:  # one task must not stop the others
+            log.warning("date change failed for #%s: %s", wp_id, type(exc).__name__)
+            lines.append(f"Dates not changed: OpenProject did not accept the change for {task}{_reason(exc)}.")
+    return lines
+
+
+async def _set_dates(common: dict[str, Any], op_client: Any, settings: Settings, employee: Employee
+                     ) -> dict[str, Any]:
+    """The Set button on a task's Due row: send that task's picked dates to OpenProject now.
+
+    The form stays open and nothing else on it is read or saved. Only this task's two pickers count.
+    """
+    raw_task = str((common.get("parameters") or {}).get("task") or "")
+    if not raw_task.isdigit():
+        return _text("That action is not available.")
+    wp_id = int(raw_task)
+    inputs = common.get("formInputs") or {}
+    picks: list[date | None] = []
+    for label, name in (("start", start_field(wp_id)), ("end", due_field(wp_id))):
+        try:
+            picked = date_from_inputs(inputs, name)
+        except ValueError:
+            return _text(f"The {label} date is not a valid date. Pick it again.")
+        if picked is not None and not date(2000, 1, 1) <= picked <= date(2100, 12, 31):
+            return _text(f"The {label} date must be between 2000 and 2100.")
+        picks.append(picked)
+    if not any(picks):
+        return _text(f"#{wp_id}: pick a start or end date first, then press Set.")
+    picked = changed_picks({wp_id: (picks[0], picks[1])},
+                           decode_shown_dates((common.get("parameters") or {}).get(SHOWN_DATES_PARAM)))
+    if not picked:
+        return _text(f"#{wp_id}: the dates are what the form showed. Pick a different date, then press Set.")
+    lines = await apply_date_changes(op_client, settings, employee, picked)
+    return _text("\n".join(lines) if lines else f"#{wp_id}: the dates are already what you picked. Nothing changed.")
+
+
+def _reason(exc: Exception) -> str:
+    """OpenProject's own message when it sent one (for example 'Finish date must be after start date')."""
+    message = str(getattr(exc, "message", "") or "").strip()
+    return f" ({message[:150]})" if message else ""
 
 
 PRIVATE_ONLY_COMMANDS = frozenset({"TASKS", "DSR", "PREVIEW", "UPDATE", "STATUS"})
@@ -704,15 +799,23 @@ async def handle_chat_event(
         common = event.get("common") or {}
         if common.get("invokedFunction") in (CONFIRM_UPDATE_FUNCTION, CANCEL_UPDATE_FUNCTION):
             return await _confirm_update(common, session, op_client, settings, employee, today, now)
+        if common.get("invokedFunction") == SET_DATES_FUNCTION:
+            return await _set_dates(common, op_client, settings, employee)
         if common.get("invokedFunction") != SUBMIT_FUNCTION:
             return _text("That action is not available.")
         params = common.get("parameters") or {}
         if params.get("dsr_date") != today.isoformat():
             return _text("This form is for a different day. Type DSR to open today's form.")
         parsed = parse_dsr_form(common.get("formInputs") or {}, frozenset(settings.dsr_status_choices))
+        # Only dates changed on the form: the pickers open with the task's dates at the time the form was built.
+        parsed.picked_dates = changed_picks(parsed.picked_dates, decode_shown_dates(params.get(SHOWN_DATES_PARAM)))
         if parsed.errors:
             return _text("Please fix these and submit again: " + "; ".join(parsed.errors))
         if not parsed.entries:
+            # A form with no hours may still carry a changed due date.
+            due_lines = await apply_date_changes(op_client, settings, employee, parsed.picked_dates)
+            if due_lines:
+                return closed_form("\n".join(due_lines))
             return _text("The form is empty, so nothing was saved. Please fill it in: enter the hours and "
                          "work done for each task you worked on, then submit it. "
                          "Type DSR to open the form again.")
@@ -748,6 +851,8 @@ async def handle_chat_event(
                                                     wp_id, now or datetime.now())
                     if pushed:
                         reply += f"\n{pushed}"
+        for line in await apply_date_changes(op_client, settings, employee, parsed.picked_dates):
+            reply += f"\n{line}"
         blank = await blank_tasks_for(session, op_client, settings, employee, today)
         if blank:
             listed = ", ".join(f"#{t.work_package_id} {t.subject}" for t in blank[:MAX_BLANK_LISTED])

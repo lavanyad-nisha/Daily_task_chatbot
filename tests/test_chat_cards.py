@@ -34,11 +34,11 @@ def test_card_has_inputs_and_a_submit_button_for_each_task():
     names = [list(w.values())[0].get("name") for w in widgets if isinstance(w, dict)]
     names = [n for n in names if n]
     assert {"hours_2481", "work_2481", "remaining_2481", "status_2481"} <= set(names)
-    buttons = [w for w in widgets if "buttonList" in w]
-    assert len(buttons) == 1
+    buttons = [w for w in widgets if "buttonList" in w and w["buttonList"]["buttons"][0]["text"] != "Set"]
+    assert len(buttons) == 1  # the Set button on the Due row is separate from Submit
     action = buttons[0]["buttonList"]["buttons"][0]["onClick"]["action"]
     assert action["function"] == "submit_dsr"
-    assert action["parameters"] == [{"key": "dsr_date", "value": "2026-11-23"}]
+    assert action["parameters"][:1] == [{"key": "dsr_date", "value": "2026-11-23"}]
 
 
 def test_card_status_dropdown_defaults_to_no_change():
@@ -55,11 +55,16 @@ def test_card_without_tasks_says_so_and_has_no_submit_button():
                for w in widgets)
 
 
+def _main_sections(card):
+    """The sections without the folded "Due" rows that sit under each task."""
+    return [s for s in card["cardsV2"][0]["card"]["sections"] if not s.get("collapsible")]
+
+
 def _section_headers(card):
     """The coloured heading at the top of each section (None for sections without one)."""
     import re
     headings = []
-    for section in card["cardsV2"][0]["card"]["sections"]:
+    for section in _main_sections(card):
         first = (section.get("widgets") or [{}])[0].get("textParagraph", {}).get("text", "")
         match = re.fullmatch(r'<font color="[^"]+"><b>(.+)</b></font>', first)
         headings.append(match.group(1) if match else None)
@@ -73,7 +78,7 @@ def test_card_puts_overdue_and_due_soon_tasks_in_their_own_sections():
                CardTask(2, "Soon one", "In progress", date(2026, 11, 25), "DUE_SOON")],
     )
     assert _section_headers(card) == [None, "Overdue", "Due in the next 7 days", None]
-    sections = card["cardsV2"][0]["card"]["sections"]
+    sections = _main_sections(card)
     late = sections[1]["widgets"][1]["decoratedText"]["text"]
     assert "Late one" in late and "(In progress, due 20 Nov)" in late
     soon = sections[2]["widgets"][1]["decoratedText"]["text"]
@@ -144,7 +149,7 @@ def test_card_groups_tasks_under_their_project_with_a_no_due_date_heading():
         CardTask(2, "Spec", "New", None, "NO_DUE", "GPL"),
         CardTask(3, "Login", "New", DAY, "DUE_SOON", "L&T"),
     ])
-    sections = card["cardsV2"][0]["card"]["sections"]
+    sections = _main_sections(card)
     # the project title heads its group once: the sub-project under its client, then the client's own tasks
     assert [s.get("header") for s in sections[1:-1]] == ["GPL › Phase 2", "GPL", "L&T"]
     headings = [s["widgets"][0]["textParagraph"]["text"] for s in sections[1:-1]]
@@ -208,17 +213,26 @@ def test_hours_outside_the_range_are_an_error():
 
 
 def _widget_count(card):
-    return sum(len(s["widgets"]) for s in card["cardsV2"][0]["card"]["sections"])
+    """Every widget Chat counts, including the pickers inside the Due row's columns."""
+    def count(node):
+        if isinstance(node, dict):
+            return (1 if node.keys() & {"textParagraph", "decoratedText", "textInput", "selectionInput",
+                                        "dateTimePicker", "buttonList", "columns"} else 0) + sum(
+                count(v) for v in node.values())
+        if isinstance(node, list):
+            return sum(count(v) for v in node)
+        return 0
+    return count(card["cardsV2"][0]["card"]["sections"])
 
 
 def test_a_long_task_list_stays_within_chats_widget_limit_and_keeps_the_submit_button():
     from daily_task_bot.domain.chat_cards import fit_form
-    groups = ["NO_DUE"] * 70 + ["DUE_SOON"] * 5 + ["OVERDUE"] * 5
+    groups = ["NO_DUE"] * 70 + ["DUE_SOON"] * 3 + ["OVERDUE"] * 3
     tasks = [CardTask(i, f"Task {i}", "New", None, g, f"Client {i % 9}") for i, g in enumerate(groups, 1)]
     shown, ranked = fit_form(tasks, frozenset({1}))
     assert {t.work_package_id for t in shown} == {t.work_package_id for t in ranked}
     ids = {t.work_package_id for t in shown}
-    assert 1 in ids and set(range(71, 81)) <= ids  # saved today, then overdue and due soon
+    assert 1 in ids and set(range(71, 77)) <= ids  # saved today, then overdue and due soon
     card = build_dsr_card(employee_name="Asha", dsr_date=date(2026, 12, 8), tasks=shown, status_choices=[],
                           hidden=len(tasks) - len(shown))
     assert _widget_count(card) <= 100

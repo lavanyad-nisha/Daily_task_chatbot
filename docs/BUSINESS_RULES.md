@@ -3,8 +3,8 @@
 ## Rule
 
 Management alone assigns tasks in OpenProject. The bot never creates, assigns, reassigns or
-deletes work packages, and never changes anything on a work package except its status and its
-progress fields (below).
+deletes work packages, and never changes anything on a work package except its status, its start and due dates
+and its progress fields (below).
 The bot uses AI in two places, both with Claude Haiku 5.5 (`claude-haiku-5-5`), approved by the TL:
 summarising an employee's DSR text for the project Chat space (below), and reading free-text task
 updates in private chats (see "Free-text task updates"). Only the work-description text is
@@ -18,6 +18,9 @@ The only OpenProject writes the bot performs:
 - creating a time entry for a confirmed DSR entry (`POST /api/v3/time_entries`)
 - changing a work package's status, when the employee chose one in the DSR form
   (`PATCH /api/v3/work_packages/{id}`, body limited to the lock version and status)
+- changing a work package's start and/or due date, when the employee picked a different one on a form
+  (`PATCH /api/v3/work_packages/{id}`, body limited to the lock version, `startDate` and `dueDate`), see
+  "Due dates" below
 - updating a work package's progress fields (`PATCH /api/v3/work_packages/{id}`, body limited to the lock
   version, Work, Remaining work, % Complete and Description), see "Progress fields" below
 
@@ -147,12 +150,33 @@ what was reported. Approved by the TL on 8 Dec 2026; it widens the earlier "stat
   Rejected chosen in the same update) still gets its time entry. A task closed by
   anyone else, or closed before the update, is still refused.
 
+## Due dates
+
+The employee can change a task's start and end (due) date, or set them on a task that has none, from Chat.
+Needs the TL's approval: it widens the write rule from status and progress fields to also include the dates.
+
+- Under every task on the DSR form there is a small folded **Due** row (its title shows the current end date,
+  for example "Due · 15 Dec"). Opened, it shows the **start date on the left and the end date on the right**,
+  each set to what the task has now (blank when it has none). The `UPDATE [task]` form has the same row.
+- Picking a different date changes it; leaving a date alone changes nothing. A date cannot be cleared from Chat.
+- The Due row has a **Set** button. Pressing it sends that task's picked dates to OpenProject at once, without
+  submitting the form: nothing else typed on the form is read or saved, and the form stays open. The reply
+  says what changed. Dates picked but not Set are also sent when the form is submitted.
+- It does not need hours: a form with only a new date is accepted. The change is not queued: a failure is
+  reported in the reply and the employee presses Set again.
+- Checks before sending: the task is visible, assigned to the employee and open; the end date is not before
+  the start date (counting the dates already on the task); each date is between 2000 and 2100; live writes are
+  on. Only the dates that differ are sent. One task failing does not stop the others.
+- The reply says what changed ("#3263 due date changed from 7 Dec to 15 Dec") or why not. OpenProject's own
+  message is shown when it refuses (for example a date its schedule rules do not allow).
+- The change shows up in the next TASKS list, reminder and morning plan, because those read OpenProject.
+
 ## Not allowed (enforced in code)
 
 - Creating, assigning, reassigning or deleting work packages.
-- Changing any work-package field other than status and the progress fields above.
+- Changing any work-package field other than status, due date and the progress fields above.
 - Editing or deleting time entries.
-- Any OpenProject write other than the three listed above.
+- Any OpenProject write other than the four listed above.
 - External writes while `DTB_ALLOW_EXTERNAL_WRITES=false`.
 
 ## Routing and preview (Phase B and C)
