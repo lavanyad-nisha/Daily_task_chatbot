@@ -37,7 +37,7 @@ def test_closed_task_is_not_eligible():
 
 
 def test_tested_passed_and_resolved_are_completed_and_not_eligible():
-    assert COMPLETED_STATUS_IDS == frozenset({8, 10, 16, 17})
+    assert COMPLETED_STATUS_IDS == frozenset({10, 16, 17})
     for status_id in (10, 16, 17):
         assert not is_eligible(wp(1, status_id=status_id))
 
@@ -45,6 +45,14 @@ def test_tested_passed_and_resolved_are_completed_and_not_eligible():
 def test_test_failed_and_on_hold_stay_eligible():
     assert is_eligible(wp(1, status_id=11))  # Test failed
     assert is_eligible(wp(2, status_id=13))  # On hold
+
+
+def test_developed_task_is_still_listed_and_closed_ones_are_not():
+    assert is_eligible(wp(1, status_id=8))  # Developed: still to be tested, so still on the list
+    assert is_in_plan(wp(1, status_id=8, due=TODAY), TODAY)
+    assert is_in_plan(wp(2, status_id=11, due=None), TODAY)  # Test failed, no due date
+    assert not is_eligible(wp(3, status_id=12, closed=True))  # Closed
+    assert not is_eligible(wp(4, status_id=14, closed=True))  # Rejected
 
 
 # ---- reminders (due today or overdue) -----------------------------------------------------

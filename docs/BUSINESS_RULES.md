@@ -52,7 +52,8 @@ Two rules, with different scopes:
 
 **Eligible (DSR submission).** A task is eligible when all are true:
 1. It is not completed. Completed means closed or rejected in OpenProject, or one of the statuses
-   Developed (8), Tested (10), Resolved (16), Passed (17) (`COMPLETED_STATUS_IDS`).
+   Tested (10), Resolved (16), Passed (17) (`COMPLETED_STATUS_IDS`). Developed (8) and Test failed (11)
+   are not completed: they stay on the list.
 2. Its assignee is that employee's OpenProject user ID.
 3. It belongs to a project in `DTB_OPENPROJECT_PROJECT_IDS`, when that list is set.
 
@@ -77,8 +78,8 @@ overdue, due today (`Asia/Kolkata`), or has no due date. Overdue and undated tas
 are completed. Tasks due after today are not listed.
 
 **Status and the next day.** The DSR status dropdown decides whether a task carries over:
-- **New, Confirmed, In progress, In testing, Test failed, On hold:** still open, so the task stays on the next day's list.
-- **Developed, Tested:** completed for the bot, so the task is not listed again.
+- **New, Confirmed, In progress, Developed, In testing, Test failed, On hold:** still open, so the task stays on the next day's list.
+- **Tested:** completed for the bot, so the task is not listed again.
 - **Closed, Rejected:** closed in OpenProject, so the task is not listed again.
 
 **Submission check:** a DSR entry is refused only if its task is closed, completed, or not assigned to

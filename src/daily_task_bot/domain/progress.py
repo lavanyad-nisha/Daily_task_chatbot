@@ -8,7 +8,7 @@ After an employee reports hours, OpenProject's own fields should match:
 - Description            = the employee's work-done text, only when the task is completed, and only when the description is still empty
 
 A completed task (Closed, Tested, Resolved, Passed) has 0 hours remaining and is 100% complete.
-Developed (still to be tested) and Rejected (not done) are not treated as completed.
+Developed (still to be tested, and still listed) and Rejected (not done) are not treated as completed.
 Nothing is written when the employee gave no remaining hours and the task is not completed.
 """
 
@@ -36,7 +36,7 @@ def hours_to_duration(hours: Decimal) -> str:
     return f"PT{minutes // 60}H{minutes % 60}M"
 
 
-# Developed and Rejected leave the bot's task list, but the work is not 100% complete.
+# Developed (still listed, waiting for testing) and Rejected (leaves the list) are not 100% complete.
 NOT_DONE_STATUS_IDS = frozenset({8, 14})
 
 
