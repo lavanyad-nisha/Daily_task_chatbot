@@ -86,7 +86,8 @@ def test_each_due_row_has_a_set_button_for_its_own_task():
     for row, wp in zip(rows, ("1", "2"), strict=True):
         button = row["widgets"][-1]["buttonList"]["buttons"][0]
         assert button["text"] == "Set"
-        assert button["onClick"]["action"] == {"function": "set_dates", "parameters": [{"key": "task", "value": wp}]}
+        assert button["onClick"]["action"]["function"] == "set_dates"
+        assert button["onClick"]["action"]["parameters"][0] == {"key": "task", "value": wp}
 
 
 def test_the_set_button_works_through_the_add_on_too():

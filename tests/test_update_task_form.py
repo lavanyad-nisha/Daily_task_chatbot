@@ -80,7 +80,7 @@ def test_task_form_has_the_four_boxes_for_that_task_only():
     assert any(w.get("selectionInput", {}).get("name") == status_field(2232) for w in widgets)
     save = widgets[-1]["buttonList"]["buttons"][0]["onClick"]["action"]
     assert save["function"] == SUBMIT_FUNCTION
-    assert save["parameters"] == [{"key": "dsr_date", "value": "2026-11-23"}]
+    assert save["parameters"][:1] == [{"key": "dsr_date", "value": "2026-11-23"}]
 
 
 def test_task_form_is_prefilled_with_what_is_saved():

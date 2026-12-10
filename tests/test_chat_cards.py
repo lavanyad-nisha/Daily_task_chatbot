@@ -38,7 +38,7 @@ def test_card_has_inputs_and_a_submit_button_for_each_task():
     assert len(buttons) == 1  # the Set button on the Due row is separate from Submit
     action = buttons[0]["buttonList"]["buttons"][0]["onClick"]["action"]
     assert action["function"] == "submit_dsr"
-    assert action["parameters"] == [{"key": "dsr_date", "value": "2026-11-23"}]
+    assert action["parameters"][:1] == [{"key": "dsr_date", "value": "2026-11-23"}]
 
 
 def test_card_status_dropdown_defaults_to_no_change():

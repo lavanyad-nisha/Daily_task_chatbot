@@ -36,7 +36,10 @@ from daily_task_bot.domain.chat_cards import (
     build_task_form_card,
     build_update_card,
     project_sections,
+    SHOWN_DATES_PARAM,
+    changed_picks,
     closed_form,
+    decode_shown_dates,
     due_label,
     fit_form,
     date_from_inputs,
@@ -438,7 +441,11 @@ async def _set_dates(common: dict[str, Any], op_client: Any, settings: Settings,
         picks.append(picked)
     if not any(picks):
         return _text(f"#{wp_id}: pick a start or end date first, then press Set.")
-    lines = await apply_date_changes(op_client, settings, employee, {wp_id: (picks[0], picks[1])})
+    picked = changed_picks({wp_id: (picks[0], picks[1])},
+                           decode_shown_dates((common.get("parameters") or {}).get(SHOWN_DATES_PARAM)))
+    if not picked:
+        return _text(f"#{wp_id}: the dates are what the form showed. Pick a different date, then press Set.")
+    lines = await apply_date_changes(op_client, settings, employee, picked)
     return _text("\n".join(lines) if lines else f"#{wp_id}: the dates are already what you picked. Nothing changed.")
 
 
@@ -800,6 +807,8 @@ async def handle_chat_event(
         if params.get("dsr_date") != today.isoformat():
             return _text("This form is for a different day. Type DSR to open today's form.")
         parsed = parse_dsr_form(common.get("formInputs") or {}, frozenset(settings.dsr_status_choices))
+        # Only dates changed on the form: the pickers open with the task's dates at the time the form was built.
+        parsed.picked_dates = changed_picks(parsed.picked_dates, decode_shown_dates(params.get(SHOWN_DATES_PARAM)))
         if parsed.errors:
             return _text("Please fix these and submit again: " + "; ".join(parsed.errors))
         if not parsed.entries:

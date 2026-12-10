@@ -72,10 +72,51 @@ def dates_section(task: "CardTask") -> dict[str, Any]:
     ]}}
     set_button = {"buttonList": {"buttons": [{
         "text": "Set",
-        "onClick": {"action": {"function": SET_DATES_FUNCTION, "parameters": [{"key": "task", "value": str(wp)}]}},
+        "onClick": {"action": {"function": SET_DATES_FUNCTION, "parameters": [
+            {"key": "task", "value": str(wp)}, {"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])}]}},
     }]}}
     return {"header": f"Due · {due_label(task.due_date).removeprefix('due ')}", "collapsible": True,
             "uncollapsibleWidgetsCount": 0, "widgets": [columns, set_button]}
+
+
+SHOWN_DATES_PARAM = "shown_dates"
+
+
+def encode_shown_dates(tasks: list["CardTask"]) -> str:
+    """The start and end dates each task had when the form was built: "wp:start:end,..." ("" = none).
+
+    Sent back with the button, so only dates the person actually changed on the form are sent. Without it, a
+    form opened earlier would put back dates someone else changed in OpenProject since."""
+    return ",".join(f"{t.work_package_id}:{t.start_date or ''}:{t.due_date or ''}" for t in tasks)
+
+
+def decode_shown_dates(value: str | None) -> dict[int, tuple[date | None, date | None]]:
+    shown: dict[int, tuple[date | None, date | None]] = {}
+    for item in (value or "").split(","):
+        parts = item.split(":")
+        if len(parts) != 3 or not parts[0].isdigit():
+            continue
+        try:
+            shown[int(parts[0])] = tuple(date.fromisoformat(p) if p else None for p in parts[1:])  # type: ignore[assignment]
+        except ValueError:
+            continue
+    return shown
+
+
+def changed_picks(picked: dict[int, tuple[date | None, date | None]],
+                  shown: dict[int, tuple[date | None, date | None]]
+                  ) -> dict[int, tuple[date | None, date | None]]:
+    """Only the dates changed on the form. A task the form did not record is left alone."""
+    out: dict[int, tuple[date | None, date | None]] = {}
+    for wp, (start, end) in picked.items():
+        if wp not in shown:
+            continue
+        old_start, old_end = shown[wp]
+        start = start if start != old_start else None
+        end = end if end != old_end else None
+        if start is not None or end is not None:
+            out[wp] = (start, end)
+    return out
 
 
 def date_from_inputs(form_inputs: dict[str, Any], name: str) -> date | None:
@@ -302,7 +343,8 @@ def build_dsr_card(
         sections.append({"widgets": [{"buttonList": {"buttons": [{
             "text": "Submit DSR",
             "onClick": {"action": {"function": SUBMIT_FUNCTION,
-                                   "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()}]}},
+                                   "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()},
+                                                  {"key": SHOWN_DATES_PARAM, "value": encode_shown_dates(tasks)}]}},
         }]}}]})
     return {"cardsV2": [{"cardId": "dsr-form", "card": {
         "header": {"title": "Daily status report",
@@ -514,7 +556,8 @@ def build_task_form_card(
     save = {"buttonList": {"buttons": [{
         "text": "Save",
         "onClick": {"action": {"function": SUBMIT_FUNCTION,
-                               "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()}]}},
+                               "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()},
+                                              {"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])}]}},
     }]}}
     return {"cardsV2": [{"cardId": f"task-form-{wp}", "card": {
         "header": {"title": f"Update task #{wp}",

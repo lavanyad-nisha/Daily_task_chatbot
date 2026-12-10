@@ -52,14 +52,15 @@ def _settings():
                     pilot_chat_user_ids=[CHAT_USER], dsr_status_choices=[7])
 
 
-def _form(hours: str, due: date | None, work: str = ""):
+def _form(hours: str, due: date | None, work: str = "", shown_due: date | None = date(2026, 12, 8)):
     inputs = {"hours_1": {"stringInputs": {"value": [hours]}}, "work_1": {"stringInputs": {"value": [work]}}}
     if due:
         ms = str(int(datetime(due.year, due.month, due.day, tzinfo=UTC).timestamp() * 1000))
         inputs["due_1"] = {"dateInput": {"msSinceEpoch": ms}}
     return {"type": "CARD_CLICKED", "space": {"name": "spaces/DM1", "spaceType": "DIRECT_MESSAGE"},
             "user": {"name": CHAT_USER},
-            "common": {"invokedFunction": "submit_dsr", "parameters": {"dsr_date": TODAY.isoformat()},
+            "common": {"invokedFunction": "submit_dsr", "parameters": {"dsr_date": TODAY.isoformat(),
+                                                                       "shown_dates": f"1::{shown_due or ''}"},
                        "formInputs": inputs}}
 
 
@@ -127,7 +128,8 @@ def _set_click(task: int, start: date | None, end: date | None):
         inputs[f"due_{task}"] = {"dateInput": {"msSinceEpoch": ms(end)}}
     return {"type": "CARD_CLICKED", "space": {"name": "spaces/DM1", "spaceType": "DIRECT_MESSAGE"},
             "user": {"name": CHAT_USER},
-            "common": {"invokedFunction": "set_dates", "parameters": {"task": str(task)}, "formInputs": inputs}}
+            "common": {"invokedFunction": "set_dates",
+                       "parameters": {"task": str(task), "shown_dates": f"{task}::2026-12-08"}, "formInputs": inputs}}
 
 
 @pytest.mark.skipif(not TEST_URL, reason="DTB_TEST_DATABASE_URL not set")
@@ -157,7 +159,7 @@ async def test_set_with_the_dates_the_task_already_has_changes_nothing(session):
     op = FakeOpenProject()
     reply = await handle_chat_event(_set_click(1, None, date(2026, 12, 8)), session=session, op_client=op,
                                     settings=_settings(), now=NOW)
-    assert op.due_updates == [] and "Nothing changed" in reply["text"]
+    assert op.due_updates == [] and "what the form showed" in reply["text"]
 
 
 @pytest.mark.skipif(not TEST_URL, reason="DTB_TEST_DATABASE_URL not set")
@@ -166,3 +168,28 @@ async def test_set_reports_when_live_changes_are_off(session):
     reply = await handle_chat_event(_set_click(1, None, date(2026, 12, 20)), session=session, op_client=op,
                                     settings=Settings(_env_file=None, pilot_chat_user_ids=[CHAT_USER]), now=NOW)
     assert op.due_updates == [] and "switched off" in reply["text"]
+
+
+@pytest.mark.skipif(not TEST_URL, reason="DTB_TEST_DATABASE_URL not set")
+async def test_an_old_form_does_not_put_back_a_date_changed_in_openproject_since(session):
+    """The form showed 8 Dec; a manager has since moved the task to 12 Dec. Submitting the form unchanged
+    must not move it back."""
+    from dataclasses import replace
+
+    class Moved(FakeOpenProject):
+        async def get_work_package(self, wp_id, statuses=None):
+            return replace(await super().get_work_package(wp_id, statuses), due_date=date(2026, 12, 12))
+
+    op = Moved()
+    await handle_chat_event(_form("2", date(2026, 12, 8), "Fixed login"), session=session, op_client=op,
+                            settings=_settings(), now=NOW)
+    assert op.due_updates == []
+
+
+@pytest.mark.skipif(not TEST_URL, reason="DTB_TEST_DATABASE_URL not set")
+async def test_a_form_without_the_shown_dates_changes_no_dates(session):
+    op = FakeOpenProject()
+    event = _form("", date(2026, 12, 15))
+    del event["common"]["parameters"]["shown_dates"]
+    await handle_chat_event(event, session=session, op_client=op, settings=_settings(), now=NOW)
+    assert op.due_updates == []
