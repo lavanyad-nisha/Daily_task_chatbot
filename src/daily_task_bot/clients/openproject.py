@@ -365,6 +365,32 @@ class OpenProjectClient:
             body.update({"dueDate": due_date.isoformat()})
         await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
 
+    async def update_work_package_assignee(self, work_package_id: int, *, lock_version: int,
+                                           assignee_id: int) -> None:
+        """PATCH the assignee of one work package. The body carries only the lock version and the new assignee.
+        OpenProject refuses (422) a person who is not allowed to be assigned to it."""
+        if not self._writes_enabled:
+            raise WritesDisabledError("writes are disabled for this client; no request was sent")
+        body = {
+            "lockVersion": lock_version,
+            "_links": {"assignee": {"href": f"/api/v3/users/{assignee_id}"}},
+        }
+        await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
+
+    async def get_available_assignees(self, work_package_id: int) -> list[tuple[int, str]]:
+        """(user ID, name) of the people OpenProject allows as assignee of this work package: members of its
+        project who can be assigned. Read only. Users only, so groups and placeholder users are left out."""
+        data = await self._get(f"/api/v3/work_packages/{work_package_id}/available_assignees",
+                               params={"pageSize": 200})
+        people: list[tuple[int, str]] = []
+        for item in data.get("_embedded", {}).get("elements", []):
+            user_id, name = item.get("id"), str(item.get("name") or "").strip()
+            if item.get("_type", "User") != "User" or item.get("status", "active") != "active":
+                continue
+            if isinstance(user_id, int) and name:
+                people.append((user_id, name))
+        return sorted(people, key=lambda p: (p[1].casefold(), p[0]))
+
     async def get_statuses(self) -> dict[int, Status]:
         data = await self._get("/api/v3/statuses")
         elements = data.get("_embedded", {}).get("elements", [])

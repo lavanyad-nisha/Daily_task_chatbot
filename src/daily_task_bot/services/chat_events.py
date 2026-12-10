@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from daily_task_bot.config import Settings
-from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee
+from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, ExternalSyncRecord, TaskReassignment
 from daily_task_bot.domain.chat_cards import (
     CANCEL_UPDATE_FUNCTION,
     CONFIRM_UPDATE_FUNCTION,
@@ -33,14 +33,19 @@ from daily_task_bot.domain.chat_cards import (
     PAGE_FUNCTION,
     PAGE_NEXT,
     PAGE_OPEN,
+    PAGE_REASSIGN,
     PAGE_SAVE,
+    REASSIGN_FUNCTION,
     SET_DATES_FUNCTION,
     SUBMIT_FUNCTION,
     MAX_CARD_BYTES,
     CardTask,
     StatusChoice,
     build_dsr_card,
+    assignee_from_inputs,
     build_dsr_summary_card,
+    build_due_card,
+    build_reassign_card,
     build_task_form_card,
     build_task_page_card,
     typed_values,
@@ -337,13 +342,132 @@ async def _page_card(op_client: Any, settings: Settings, employee: Employee, tod
         return _summary_card(employee, today, listed, prefill, note)
     position = [t.work_package_id for t in listed].index(task.work_package_id) + 1
     task = (await with_allowed_statuses(op_client, [task]))[0]  # the statuses OpenProject allows for this task
+    people = await _assignees_for(op_client, settings, employee, task.work_package_id)
     return build_task_page_card(
         employee_name=employee.name, dsr_date=today, task=task, position=position, total=len(listed),
         saved_count=sum(1 for t in listed if t.work_package_id in prefill),
         status_choices=await status_choices_for(op_client, settings),
         saved=typed if typed is not None else prefill.get(task.work_package_id),
         is_saved=task.work_package_id in prefill, openproject_url=settings.openproject_base_url,
-        note=note, note_ok=note_ok)
+        note=note, note_ok=note_ok, assignees=people)
+
+
+async def _assignees_for(op_client: Any, settings: Settings, employee: Employee, wp_id: int
+                         ) -> list[tuple[int, str]]:
+    """Who the employee may give this task to: the people OpenProject allows for it, except the employee.
+    [] (no Reassign row) when reassigning is off, live writes are off, or OpenProject cannot be asked."""
+    if not (settings.reassign_enabled and immediate_status_enabled(settings)):
+        return []
+    try:
+        people = await op_client.get_available_assignees(wp_id)
+    except Exception as exc:  # the card still works without the Reassign row
+        log.warning("assignee list unavailable for #%s: %s", wp_id, type(exc).__name__)
+        return []
+    return [(user_id, name) for user_id, name in people if user_id != employee.openproject_user_id]
+
+
+async def _reassign_card_for(op_client: Any, settings: Settings, employee: Employee, task: CardTask,
+                             note: str | None = None) -> dict[str, Any]:
+    """The REASSIGN [task] card, or a short message saying why it cannot be offered."""
+    wp_id = task.work_package_id
+    if not settings.reassign_enabled:
+        return _text("Reassigning from Chat is switched off.")
+    if not immediate_status_enabled(settings):
+        return _text(f"Changes to OpenProject are switched off here, so #{wp_id} cannot be reassigned.")
+    try:
+        people = [(i, n) for i, n in await op_client.get_available_assignees(wp_id)
+                  if i != employee.openproject_user_id]
+    except Exception as exc:
+        log.warning("assignee list unavailable for #%s: %s", wp_id, type(exc).__name__)
+        return _text(f"OpenProject could not tell me who can take #{wp_id}. Try again in a moment.")
+    if not people:
+        return _text(f"No one else can be assigned #{wp_id} in OpenProject.")
+    return build_reassign_card(employee_name=employee.name, task=task, people=people,
+                               openproject_url=settings.openproject_base_url, note=note)
+
+
+async def _reassign_button(common: dict[str, Any], session: Session, op_client: Any, settings: Settings,
+                           employee: Employee, today: date) -> dict[str, Any]:
+    """The Reassign button on the REASSIGN [task] card: give the task away. Success replaces the card with the
+    result; a refusal keeps the card, with the reason above it."""
+    raw_task = str((common.get("parameters") or {}).get("task") or "")
+    if not raw_task.isdigit():
+        return _text("That action is not available.")
+    wp_id = int(raw_task)
+    ok, note = await _reassign_task(common, session, op_client, settings, employee, today, wp_id)
+    if ok:
+        return closed_form(note)
+    task = _task_by_id(await task_overview(op_client, employee, settings, today), wp_id)
+    if task is None:
+        return closed_form(note)
+    card = await _reassign_card_for(op_client, settings, employee, task, note=note)
+    return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **card} if "cardsV2" in card else card
+
+
+def _unsynced_hours_today(session: Session, employee: Employee, today: date, wp_id: int) -> bool:
+    """True when hours saved today on this task have not reached OpenProject yet (no time entry sent for them)."""
+    entry_id = session.scalar(select(DsrEntry.id).join(DsrSubmission).where(
+        DsrSubmission.employee_id == employee.id, DsrSubmission.dsr_date == today,
+        DsrSubmission.is_current.is_(True), DsrEntry.work_package_id == wp_id))
+    if entry_id is None:
+        return False
+    return session.scalar(select(ExternalSyncRecord.id).where(
+        ExternalSyncRecord.dsr_entry_id == entry_id, ExternalSyncRecord.target == "openproject_time",
+        ExternalSyncRecord.status == "sent").limit(1)) is None
+
+
+async def _reassign_task(common: dict[str, Any], session: Session, op_client: Any, settings: Settings,
+                         employee: Employee, today: date, wp_id: int) -> tuple[bool, str]:
+    """Give the task on the card to the person picked in the Reassign dropdown, in OpenProject, at once.
+
+    Returns (ok, note). Nothing is trusted from the form except who was picked: the task must be visible, open
+    and assigned to the employee, and the person must be one OpenProject allows for it. The change counts only
+    when OpenProject shows the new assignee afterwards.
+    """
+    task = f"#{wp_id}"
+    if not settings.reassign_enabled:
+        return False, "Reassigning from Chat is switched off."
+    if not immediate_status_enabled(settings):
+        return False, f"Not reassigned: {task} - changes to OpenProject are switched off here."
+    target = assignee_from_inputs(common.get("formInputs") or {}, wp_id)
+    if target is None:
+        return False, "Pick a person under Reassign first, then press Reassign."
+    if target == employee.openproject_user_id:
+        return False, f"{task} is already yours."
+    statuses = await op_client.get_statuses()
+    detail = await op_client.get_work_package(wp_id, statuses)
+    if detail is None:
+        return False, f"Not reassigned: {task} is not visible in OpenProject."
+    if detail.assignee_id != employee.openproject_user_id:
+        return False, f"Not reassigned: {task} is not assigned to you."
+    if detail.status_is_closed:
+        return False, f"Not reassigned: {task} is closed."
+    if detail.lock_version is None:
+        return False, f"Not reassigned: {task} could not be read from OpenProject. Try again."
+    try:
+        names = dict(await op_client.get_available_assignees(wp_id))
+        if target not in names:
+            return False, f"Not reassigned: OpenProject does not allow that person on {task}."
+        await op_client.update_work_package_assignee(wp_id, lock_version=detail.lock_version, assignee_id=target)
+        after = await op_client.get_work_package(wp_id, statuses)
+    except Exception as exc:
+        log.warning("reassign failed for #%s: %s", wp_id, type(exc).__name__)
+        return False, f"Not reassigned: OpenProject did not accept the change for {task}{_reason(exc)}."
+    if after is None or after.assignee_id != target:
+        return False, f"Not reassigned: OpenProject did not change the assignee of {task}."
+    try:  # OpenProject's history names the bot, so keep our own record of who asked
+        session.add(TaskReassignment(work_package_id=wp_id, from_employee_id=employee.id,
+                                     from_openproject_user_id=employee.openproject_user_id or 0,
+                                     to_openproject_user_id=target, to_name=names[target]))
+        session.commit()
+    except Exception:  # the task has moved; the record must not turn that into an error
+        session.rollback()
+        log.exception("reassignment of #%s to user %s was not recorded", wp_id, target)
+    note = f"✓ {task} reassigned to {names[target]}. It is no longer on your list."
+    if _unsynced_hours_today(session, employee, today, wp_id):
+        note += (" Hours you saved on it today have not reached OpenProject yet and may be flagged for review, "
+                 "because it is no longer assigned to you.")
+    return True, note
 
 
 async def _save_page_task(common: dict[str, Any], session: Session, op_client: Any, settings: Settings,
@@ -419,7 +543,12 @@ async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, se
         return _text("That action is not available.")
     wp_id = int(raw_task)
     note, ok = "", True
-    if action != PAGE_OPEN:
+    position = 0
+    if action == PAGE_REASSIGN:  # only this button gives a task away; the typed boxes are not saved
+        before = [t.work_package_id for t in (await task_overview(op_client, employee, settings, today)).listed]
+        position = before.index(wp_id) if wp_id in before else 0
+        ok, note = await _reassign_task(common, session, op_client, settings, employee, today, wp_id)
+    elif action != PAGE_OPEN:
         ok, note = await _save_page_task(common, session, op_client, settings, employee, today, now, wp_id,
                                          explicit=action == PAGE_SAVE)
     listed = (await task_overview(op_client, employee, settings, today)).listed
@@ -427,7 +556,10 @@ async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, se
     ids = [t.work_package_id for t in listed]
     target: int | None = wp_id
     summary = False
-    if wp_id not in ids:  # closed or reassigned since the card was shown: go to the first task not reported
+    if action == PAGE_REASSIGN and ok:  # the task has left the list: show the one that took its place
+        summary = not ids
+        target = ids[min(position, len(ids) - 1)] if ids else None
+    elif wp_id not in ids:  # closed or reassigned since the card was shown: go to the first task not reported
         target = None
         note = (note + "\n" if note else "") + f"#{wp_id} is no longer on your list."
     elif ok and action == PAGE_NEXT:
@@ -564,9 +696,27 @@ async def apply_date_changes(op_client: Any, settings: Settings, employee: Emplo
     return lines
 
 
-async def _set_dates(common: dict[str, Any], op_client: Any, settings: Settings, employee: Employee
-                     ) -> dict[str, Any]:
-    """The Set button on a task's Due row: send that task's picked dates to OpenProject now.
+async def _set_dates(common: dict[str, Any], op_client: Any, settings: Settings, employee: Employee,
+                     today: date) -> dict[str, Any]:
+    """The Set button. On a DSR card the answer is a message. On the DUE [task] card (view=card) that card is
+    replaced in place with the task's new dates and the result above them."""
+    reply = await _set_dates_text(common, op_client, settings, employee)
+    params = common.get("parameters") or {}
+    if params.get("view") != "card" or not str(params.get("task") or "").isdigit():
+        return reply
+    text = reply.get("text", "")
+    overview = await task_overview(op_client, employee, settings, today)
+    task = _task_by_id(overview, int(params["task"]))
+    if task is None:  # closed or reassigned meanwhile: the card has nothing left to change
+        return closed_form(text)
+    card = build_due_card(employee_name=employee.name, task=task, openproject_url=settings.openproject_base_url,
+                          note=text, note_ok=text.startswith("Updated in OpenProject"))
+    return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **card}
+
+
+async def _set_dates_text(common: dict[str, Any], op_client: Any, settings: Settings, employee: Employee
+                          ) -> dict[str, Any]:
+    """Send one task's picked dates to OpenProject now and say what happened.
 
     The form stays open and nothing else on it is read or saved. Only this task's two pickers count.
     """
@@ -600,7 +750,8 @@ def _reason(exc: Exception) -> str:
     return f" ({message[:150]})" if message else ""
 
 
-PRIVATE_ONLY_COMMANDS = frozenset({"TASKS", "DSR", "PREVIEW", "UPDATE", "STATUS"})
+PRIVATE_ONLY_COMMANDS = frozenset({"TASKS", "DSR", "PREVIEW", "UPDATE", "STATUS", "REASSIGN", "DUE", "DATE",
+                                   "DATES"})
 SPACE_ADMIN_COMMANDS = frozenset({"LINK", "UNLINK", "ROUTE", "UNROUTE"})
 SPACE_COMMANDS = SPACE_ADMIN_COMMANDS | {"LINKED"}
 
@@ -695,6 +846,11 @@ async def _handle_space_rules(event: dict[str, Any], *, session: Session, settin
     if command.name in PRIVATE_ONLY_COMMANDS:
         return _text(f"Please message me privately to use {command.name}.")
     return {}  # other messages in a space get no reply
+
+
+def _task_by_id(overview: TaskOverview, wp_id: int) -> CardTask | None:
+    """A task by its OpenProject ID only (a card button already carries the ID, never a list position)."""
+    return next((t for t in [*overview.listed, *overview.all_open] if t.work_package_id == wp_id), None)
 
 
 def _task_by_number(overview: TaskOverview, number: int) -> CardTask | None:
@@ -917,6 +1073,14 @@ async def handle_chat_event(
             overview = await task_overview(op_client, employee, settings, today)
             return _text(tasks_text(overview.listed, today, settings.task_window_days))
         overview = await task_overview(op_client, employee, settings, today)
+        if command.name in ("REASSIGN", "DUE"):  # one small card for one thing, never the DSR form
+            chosen = _task_by_number(overview, command.args["task"])
+            if chosen is None:
+                return _text("That task is not one of your open tasks. Type TASKS to see the numbers.")
+            if command.name == "DUE":
+                return build_due_card(employee_name=employee.name, task=chosen,
+                                      openproject_url=settings.openproject_base_url)
+            return await _reassign_card_for(op_client, settings, employee, chosen)
         if command.name == "UPDATE_FORM":
             chosen = _task_by_number(overview, command.args["task"])
             if chosen is None:
@@ -945,9 +1109,11 @@ async def handle_chat_event(
         if common.get("invokedFunction") in (CONFIRM_UPDATE_FUNCTION, CANCEL_UPDATE_FUNCTION):
             return await _confirm_update(common, session, op_client, settings, employee, today, now)
         if common.get("invokedFunction") == SET_DATES_FUNCTION:
-            return await _set_dates(common, op_client, settings, employee)
+            return await _set_dates(common, op_client, settings, employee, today)
         if common.get("invokedFunction") == PAGE_FUNCTION:
             return await _dsr_page(common, session, op_client, settings, employee, today, now)
+        if common.get("invokedFunction") == REASSIGN_FUNCTION:
+            return await _reassign_button(common, session, op_client, settings, employee, today)
         if common.get("invokedFunction") != SUBMIT_FUNCTION:
             return _text("That action is not available.")
         params = common.get("parameters") or {}

@@ -19,6 +19,7 @@ from typing import Any
 
 SUBMIT_FUNCTION = "submit_dsr"
 SET_DATES_FUNCTION = "set_dates"
+REASSIGN_FUNCTION = "reassign_task"  # the Reassign button on the REASSIGN [task] card
 NO_CHANGE = ""
 
 
@@ -50,6 +51,10 @@ def start_field(wp_id: int) -> str:
     return f"start_{wp_id}"
 
 
+def assignee_field(wp_id: int) -> str:
+    return f"assignee_{wp_id}"
+
+
 def _date_picker(name: str, label: str, current: date | None) -> dict[str, Any]:
     picker: dict[str, Any] = {"name": name, "label": label, "type": "DATE_ONLY"}
     if current:
@@ -63,6 +68,13 @@ def dates_section(task: "CardTask") -> dict[str, Any]:
     and the end (due) date on the right, each set to what the task has now (blank when it has none).
     The Set button sends the picked dates to OpenProject at once, for this task only, without submitting the
     form. A date picked differently from what the task has is also changed when the form is submitted."""
+    return {"header": f"Due · {due_label(task.due_date).removeprefix('due ')}", "collapsible": True,
+            "uncollapsibleWidgetsCount": 0, "widgets": _dates_widgets(task)}
+
+
+def _dates_widgets(task: "CardTask", in_place: bool = False) -> list[dict[str, Any]]:
+    """The start and end pickers side by side and the Set button. `in_place` (the DUE [task] card) makes Set
+    replace that card with the new dates instead of answering with a message."""
     wp = task.work_package_id
     columns = {"columns": {"columnItems": [
         {"horizontalSizeStyle": "FILL_AVAILABLE_SPACE", "widgets": [
@@ -70,13 +82,12 @@ def dates_section(task: "CardTask") -> dict[str, Any]:
         {"horizontalSizeStyle": "FILL_AVAILABLE_SPACE", "widgets": [
             _date_picker(due_field(wp), "End date", task.due_date)]},
     ]}}
+    parameters = [{"key": "task", "value": str(wp)}, {"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])}]
+    if in_place:
+        parameters.append({"key": "view", "value": "card"})
     set_button = {"buttonList": {"buttons": [{
-        "text": "Set",
-        "onClick": {"action": {"function": SET_DATES_FUNCTION, "parameters": [
-            {"key": "task", "value": str(wp)}, {"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])}]}},
-    }]}}
-    return {"header": f"Due · {due_label(task.due_date).removeprefix('due ')}", "collapsible": True,
-            "uncollapsibleWidgetsCount": 0, "widgets": [columns, set_button]}
+        "text": "Set", "onClick": {"action": {"function": SET_DATES_FUNCTION, "parameters": parameters}}}]}}
+    return [columns, set_button]
 
 
 SHOWN_DATES_PARAM = "shown_dates"
@@ -570,7 +581,9 @@ def build_task_form_card(
 
 PAGE_FUNCTION = "dsr_page"  # every button on a task card; the "do" parameter says what it does
 PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN = "save", "next", "back", "finish", "open"
-PAGE_ACTIONS = frozenset({PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN})
+PAGE_REASSIGN = "reassign"
+PAGE_ACTIONS = frozenset({PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN, PAGE_REASSIGN})
+MAX_ASSIGNEES = 99  # Chat shows at most 100 items in a dropdown, and one is the "Choose a person" line
 COLOR_OK = "#2F855A"  # muted green
 MAX_SUMMARY_TASKS = 10  # tasks named on the finish card
 
@@ -590,6 +603,26 @@ def _page_button(text: str, dsr_date: date, wp_id: int, action: str, task: "Card
     return button
 
 
+def assignee_from_inputs(form_inputs: dict[str, Any], wp_id: int) -> int | None:
+    """The OpenProject user ID picked in the Reassign dropdown, or None when nobody was picked."""
+    value = _value(form_inputs, assignee_field(wp_id))
+    return int(value) if value.isdigit() else None
+
+
+def reassign_section(task: CardTask, dsr_date: date, people: list[tuple[int, str]]) -> dict[str, Any]:
+    """The folded "Reassign" row under a task: pick a person, press Reassign. Only that button acts, so nothing
+    is given away by pressing Save or Next."""
+    wp = task.work_package_id
+    items = [{"text": "Choose a person", "value": "", "selected": True}] + [
+        {"text": name, "value": str(user_id), "selected": False} for user_id, name in people[:MAX_ASSIGNEES]]
+    widgets = [
+        {"selectionInput": {"name": assignee_field(wp), "label": "Give this task to", "type": "DROPDOWN",
+                            "items": items}},
+        {"buttonList": {"buttons": [_page_button("Reassign", dsr_date, wp, PAGE_REASSIGN)]}},
+    ]
+    return {"header": "Reassign", "collapsible": True, "uncollapsibleWidgetsCount": 0, "widgets": widgets}
+
+
 def typed_values(form_inputs: dict[str, Any], wp_id: int) -> dict[str, str | None]:
     """What was typed in one task's boxes, in the shape of a saved entry. Used to keep the boxes filled when
     a save is refused, so the person fixes the value instead of typing everything again."""
@@ -605,6 +638,7 @@ def build_task_page_card(
     *, employee_name: str, dsr_date: date, task: CardTask, position: int, total: int, saved_count: int,
     status_choices: list[StatusChoice], saved: dict[str, str | None] | None = None, is_saved: bool = False,
     openproject_url: str | None = None, note: str | None = None, note_ok: bool = True,
+    assignees: list[tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
     """One task of today's DSR on its own card. Save stores this task at once; Back and Next move between
     tasks and store whatever was typed first. Returns the message body."""
@@ -650,6 +684,7 @@ def build_task_page_card(
     return {"cardsV2": [{"cardId": f"dsr-task-{wp}", "card": {
         "header": {"title": "Daily status report", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": [{"widgets": widgets}, dates_section(task),
+                     *([reassign_section(task, dsr_date, assignees)] if assignees else []),
                      {"widgets": [{"buttonList": {"buttons": buttons}}]}],
     }}]}
 
@@ -663,8 +698,6 @@ def build_dsr_summary_card(
         widgets = [_text("You have no open tasks assigned to you.")]
     else:
         widgets = [_styled_text(f"{saved_count} of {total} tasks saved for {dsr_date.isoformat()}.", bold=True)]
-        if note:
-            widgets.insert(0, _styled_text(note, COLOR_OK))
         if missing:
             shown = missing[:MAX_SUMMARY_TASKS]
             listed = "<br>".join(f"#{t.work_package_id} {html.escape(t.subject, quote=False)}" for t in shown)
@@ -672,6 +705,8 @@ def build_dsr_summary_card(
             widgets.append(_text("Not filled in yet:<br>" + listed + more))
         else:
             widgets.append(_text("Every task on your list has been reported. Thank you."))
+    if note:
+        widgets.insert(0, _text("<br>".join(_styled(line, COLOR_OK) for line in note.split("\n"))))
     buttons = []
     if missing:
         buttons.append(_page_button("Go to first unreported task", dsr_date, missing[0].work_package_id,
@@ -684,4 +719,59 @@ def build_dsr_summary_card(
     return {"cardsV2": [{"cardId": "dsr-summary", "card": {
         "header": {"title": "Daily status report", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": sections,
+    }}]}
+
+
+# ---- the REASSIGN [task] and DUE [task] cards: one thing each, no DSR form ------------------------------
+
+def _task_heading_widgets(task: CardTask, openproject_url: str | None) -> list[dict[str, Any]]:
+    wp = task.work_package_id
+    heading = project_heading(task.client, task.sub_project)
+    widgets: list[dict[str, Any]] = []
+    if heading:
+        widgets.append({"decoratedText": {"topLabel": "Project", "text": _styled(heading)}})
+    widgets.append({"decoratedText": {"topLabel": f"#{wp}", "text": _styled(task.subject, bold=True) + " "
+                                      + _styled(f"({task.status_name}, {due_label(task.due_date)})", COLOR_NOTE)}})
+    if openproject_url:
+        widgets.append(_text('<a href="' + html.escape(f"{openproject_url.rstrip('/')}/work_packages/{wp}",
+                                                       quote=True) + '">Open in OpenProject</a>'))
+    return widgets
+
+
+def _note_widget(note: str | None, ok: bool) -> list[dict[str, Any]]:
+    if not note:
+        return []
+    lines = "<br>".join(_styled(line, COLOR_OK if ok else COLOR_OVERDUE) for line in note.split("\n"))
+    return [_text(lines)]
+
+
+def build_reassign_card(*, employee_name: str, task: CardTask, people: list[tuple[int, str]],
+                        openproject_url: str | None = None, note: str | None = None) -> dict[str, Any]:
+    """REASSIGN [task]: the task, a dropdown of who may take it and the Reassign button. Nothing else."""
+    wp = task.work_package_id
+    items = [{"text": "Choose a person", "value": "", "selected": True}] + [
+        {"text": name, "value": str(user_id), "selected": False} for user_id, name in people[:MAX_ASSIGNEES]]
+    widgets = [*_note_widget(note, False), *_task_heading_widgets(task, openproject_url),
+               {"selectionInput": {"name": assignee_field(wp), "label": "Give this task to", "type": "DROPDOWN",
+                                   "items": items}},
+               {"buttonList": {"buttons": [{"text": "Reassign", "type": "FILLED", "onClick": {"action": {
+                   "function": REASSIGN_FUNCTION, "parameters": [{"key": "task", "value": str(wp)}]}}}]}}]
+    return {"cardsV2": [{"cardId": f"reassign-{wp}", "card": {
+        "header": {"title": f"Reassign task #{wp}", "subtitle": employee_name},
+        "sections": [{"widgets": widgets}],
+    }}]}
+
+
+def build_due_card(*, employee_name: str, task: CardTask, openproject_url: str | None = None,
+                   note: str | None = None, note_ok: bool = True) -> dict[str, Any]:
+    """DUE [task]: the task with its start and end date pickers and the Set button. Nothing else. Set replaces
+    this card with the new dates."""
+    wp = task.work_package_id
+    widgets = [*_note_widget(note, note_ok), *_task_heading_widgets(task, openproject_url),
+               _styled_text("Pick a start date, an end date, or both, then press Set. The change goes to "
+                            "OpenProject at once.", COLOR_NOTE),
+               *_dates_widgets(task, in_place=True)]
+    return {"cardsV2": [{"cardId": f"due-{wp}", "card": {
+        "header": {"title": f"Change dates of task #{wp}", "subtitle": employee_name},
+        "sections": [{"widgets": widgets}],
     }}]}

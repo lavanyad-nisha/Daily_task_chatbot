@@ -1,11 +1,13 @@
 """Business rules that must hold in code, not only in documentation.
 
 Rules:
-- Management alone assigns tasks in OpenProject. The bot never creates, reassigns or deletes a
-  work package, and never edits anything except a work package's status, its dates and its progress fields
-  (Work, Remaining work, % Complete, and the Description of a completed, closed or rejected task).
+- Management assigns tasks in OpenProject. The bot never creates or deletes a work package, and never edits
+  anything except a work package's status, its dates, its progress fields (Work, Remaining work, % Complete, and
+  the Description of a completed, closed or rejected task) and, when an employee gives their own task to someone
+  OpenProject allows (approved by the TL, off unless DTB_REASSIGN_ENABLED), its assignee.
 - The bot creates time entries. It never edits or deletes them.
-- The only OpenProject writes are: POST a time entry, and PATCH a work package (status, dates, or progress).
+- The only OpenProject writes are: POST a time entry, and PATCH a work package (status, dates, progress or
+  assignee).
 """
 
 import inspect
@@ -48,16 +50,17 @@ def test_patch_is_used_only_by_the_status_update_in_the_openproject_client():
     assert text_of_method("update_work_package_status").count('"PATCH"') == 1
     assert text_of_method("update_work_package_progress").count('"PATCH"') == 1
     assert text_of_method("update_work_package_dates").count('"PATCH"') == 1
+    assert text_of_method("update_work_package_assignee").count('"PATCH"') == 1
 
 
-def test_only_three_work_package_mutation_methods_exist_status_dates_and_progress():
+def test_only_four_work_package_mutation_methods_exist_status_dates_progress_and_assignee():
     mutators = [
         name for name, _ in inspect.getmembers(OpenProjectClient, inspect.isfunction)
         if re.search(r"(create|update|assign|reassign|delete|move|patch|edit)", name, re.IGNORECASE)
         and "work_package" in name.lower()
     ]
-    assert sorted(mutators) == ["update_work_package_dates", "update_work_package_progress",
-                                "update_work_package_status"], mutators
+    assert sorted(mutators) == ["update_work_package_assignee", "update_work_package_dates",
+                                "update_work_package_progress", "update_work_package_status"], mutators
 
 
 def test_the_progress_patch_body_is_limited_to_the_progress_fields():
@@ -72,6 +75,17 @@ def test_the_dates_patch_body_is_limited_to_the_two_dates():
     assert keys <= {"lockVersion", "startDate", "dueDate"}, keys
 
 
+def test_the_assignee_patch_body_is_limited_to_the_assignee():
+    body = text_of_method("update_work_package_assignee")
+    keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
+    assert keys <= {"lockVersion", "_links", "assignee", "href"}, keys
+
+
+def test_the_assignee_list_is_read_only():
+    body = text_of_method("get_available_assignees")
+    assert "_send(" not in body and "_post_json(" not in body and "self._get(" in body
+
+
 def test_the_status_patch_body_is_limited_to_the_status():
     body = text_of_method("update_work_package_status")
     keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
@@ -84,7 +98,8 @@ def test_no_time_entry_edit_or_delete_methods_exist():
     assert not any(re.search(r"(update|delete|edit).*time_entr", m) for m in members)
 
 
-def test_no_assignment_helper_exists_in_the_client_module():
+def test_no_assignment_helper_exists_outside_the_client_class():
+    """The one reviewed assignee write is a method of the client. Nothing else in the module may assign."""
     assert not [n for n in dir(openproject_module) if re.search(r"assign", n, re.IGNORECASE)]
 
 
