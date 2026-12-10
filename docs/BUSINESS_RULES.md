@@ -105,7 +105,8 @@ and NEW-then-seen cases.
 
 ## DSR submission flow (as built)
 
-1. Employee types `DSR`. The card lists the tasks from the visibility rule above.
+1. Employee types `DSR`. The tasks from the visibility rule above are shown **one task per card**
+   (see "One task per card" below). Setting `DTB_DSR_FORM_STYLE=single` brings back the old long form.
 2. Employee enters hours, work done, remaining work and status per task, then submits.
 3. Bot checks the form (today's date, no field errors, at least one entry with hours).
 4. Bot re-reads each task from OpenProject. Any task that is missing, closed, or not assigned to
@@ -121,13 +122,41 @@ and NEW-then-seen cases.
 6. Confirmed entries are queued for OpenProject time-entry sync, only for DSRs on or after the
    go-live date. Sync re-checks open and assigned status before each write.
 
+## One task per card (DSR form, default)
+
+The DSR is shown one task at a time, so ten tasks are ten short cards instead of one long form. No new writes
+and no migration: every task is saved through the same path as the long form.
+
+- **Which card opens:** `DSR` and the 18:00 reminder open at the **first task not reported yet** (the list is
+  in the usual order: client, overdue, due soon, no due date). When every task is reported, or there are none,
+  they open the summary card.
+- **Each card** shows "Task 3 of 10 · 2 saved", the project, the task, a link to OpenProject, the five boxes
+  (hours, work done, remaining hours, remaining work note, status) and the folded **Due** row. Boxes are filled
+  with what is already saved for today.
+- **Save** stores this task at once and stays on the card, which then says "✓ Saved #N" (plus the status or
+  date change sent to OpenProject). No new chat message is posted: the card is replaced in place.
+- **Next / Back** store what was typed on the card, then show the next or previous task. Nothing typed means
+  nothing is saved. The first card has no Back; the last has **Finish** (the summary) instead of Next.
+- **Refused values** keep the person on the card, with the typed values still in the boxes and the reason in
+  orange. Text typed without hours is refused, not dropped. Rules are the same as the long form: hours above 0
+  and at most 24, work done required, an approved status, the task open and assigned to the employee.
+- **Tasks do not depend on each other:** any task can be saved first; all of them go into the one DSR of the
+  day. Closing the chat half-way loses nothing that was saved.
+- **Summary card:** "7 of 10 tasks saved", the tasks not filled in yet (up to 10 named), a button to the first
+  unreported task, and Back.
+- A card from another day is refused. If a task leaves the list while its card is open (closed, reassigned),
+  the bot says so and moves to the first task not reported yet.
+- The buttons are all one action (`dsr_page`) in `api/addon.py`'s `KNOWN_ACTIONS`; the card is replaced with
+  `updateMessageAction`. This was tested offline only: check it once in a real Chat window after deploy.
+
 ## Progress fields (Work, Remaining work, % Complete, Description)
 
 After the employee reports hours, the bot fills OpenProject's progress fields on the task, so they match
 what was reported. Approved by the TL on 8 Dec 2026; it widens the earlier "status only" rule.
 
-- The DSR form shows as many tasks as Chat allows (100 widgets, 32,000 bytes): tasks already reported today
-  first, then overdue, due soon, no due date. It says how many were left out; `UPDATE [task]` reaches them.
+- The old long form (`DTB_DSR_FORM_STYLE=single`) shows as many tasks as Chat allows (100 widgets, 32,000
+  bytes): tasks already reported today first, then overdue, due soon, no due date. It says how many were left
+  out; `UPDATE [task]` reaches them. The one-task-per-card layout has no such limit.
 - The DSR and `UPDATE [task]` forms have a **Remaining hours** box (a number, optional). The older free-text
   box is now labelled **Remaining work (note)** and stays a note.
 - With remaining hours entered: **Remaining work** = those hours, **% Complete** = (Work - remaining) / Work,

@@ -60,7 +60,8 @@ class FakeOpenProject:
 
 def _settings():
     return Settings(_env_file=None, pilot_chat_user_ids=[CHAT_USER], dsr_status_choices=[7, 10, 11],
-                    timezone="Asia/Kolkata")
+                    timezone="Asia/Kolkata",
+                    dsr_form_style="single")  # these tests are about the one long form
 
 
 def _message(text):

@@ -27,13 +27,23 @@ from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee
 from daily_task_bot.domain.chat_cards import (
     CANCEL_UPDATE_FUNCTION,
     CONFIRM_UPDATE_FUNCTION,
+    PAGE_ACTIONS,
+    PAGE_BACK,
+    PAGE_FINISH,
+    PAGE_FUNCTION,
+    PAGE_NEXT,
+    PAGE_OPEN,
+    PAGE_SAVE,
     SET_DATES_FUNCTION,
     SUBMIT_FUNCTION,
     MAX_CARD_BYTES,
     CardTask,
     StatusChoice,
     build_dsr_card,
+    build_dsr_summary_card,
     build_task_form_card,
+    build_task_page_card,
+    typed_values,
     build_update_card,
     project_sections,
     SHOWN_DATES_PARAM,
@@ -286,6 +296,9 @@ async def dsr_card_for(session: Session, op_client: Any, settings: Settings, emp
                        today: date) -> dict[str, Any]:
     overview = await task_overview(op_client, employee, settings, today)
     prefill = prefill_for(session, employee, today)
+    if settings.dsr_form_style == "pages" and overview.listed:
+        # One task per card, starting at the first task not reported yet.
+        return await _page_card(op_client, settings, employee, today, overview.listed, prefill)
     shown, ranked = fit_form(overview.listed, frozenset(prefill))
     shown = await with_allowed_statuses(op_client, shown)  # only for tasks on the form
     choices = await status_choices_for(op_client, settings)
@@ -299,6 +312,138 @@ async def dsr_card_for(session: Session, op_client: Any, settings: Settings, emp
             return card
         least = ranked.pop().work_package_id  # too big for Chat: leave out the least important task
         shown = [t for t in shown if t.work_package_id != least]
+
+
+def _summary_card(employee: Employee, today: date, listed: list[CardTask],
+                  prefill: dict[int, dict[str, str | None]], note: str | None = None) -> dict[str, Any]:
+    """The last card of the one-task-per-card DSR: what is saved and what is not filled in yet."""
+    missing = [t for t in listed if t.work_package_id not in prefill]
+    return build_dsr_summary_card(
+        employee_name=employee.name, dsr_date=today, total=len(listed), saved_count=len(listed) - len(missing),
+        missing=missing, last_task_id=listed[-1].work_package_id if listed else None, note=note)
+
+
+async def _page_card(op_client: Any, settings: Settings, employee: Employee, today: date, listed: list[CardTask],
+                     prefill: dict[int, dict[str, str | None]], *, target_id: int | None = None,
+                     note: str | None = None, note_ok: bool = True,
+                     typed: dict[str, str | None] | None = None) -> dict[str, Any]:
+    """One task of today's DSR on its own card. Without a target it is the first task not reported yet; when
+    every task is reported (or there are none) it is the summary card. `typed` keeps refused values in the boxes."""
+    if target_id is None:
+        task = next((t for t in listed if t.work_package_id not in prefill), None)
+    else:
+        task = next((t for t in listed if t.work_package_id == target_id), None)
+    if task is None:
+        return _summary_card(employee, today, listed, prefill, note)
+    position = [t.work_package_id for t in listed].index(task.work_package_id) + 1
+    task = (await with_allowed_statuses(op_client, [task]))[0]  # the statuses OpenProject allows for this task
+    return build_task_page_card(
+        employee_name=employee.name, dsr_date=today, task=task, position=position, total=len(listed),
+        saved_count=sum(1 for t in listed if t.work_package_id in prefill),
+        status_choices=await status_choices_for(op_client, settings),
+        saved=typed if typed is not None else prefill.get(task.work_package_id),
+        is_saved=task.work_package_id in prefill, openproject_url=settings.openproject_base_url,
+        note=note, note_ok=note_ok)
+
+
+async def _save_page_task(common: dict[str, Any], session: Session, op_client: Any, settings: Settings,
+                          employee: Employee, today: date, now: datetime | None, wp_id: int, *, explicit: bool
+                          ) -> tuple[bool, str]:
+    """Save the one task on the card the person is looking at, with the same checks as the long DSR form.
+
+    Returns (ok, note). ok False means something was refused and the person must stay on the card. Typed
+    boxes are never dropped silently: a task with text but no hours is refused, not skipped.
+    """
+    params = common.get("parameters") or {}
+    inputs = common.get("formInputs") or {}
+    parsed = parse_dsr_form(inputs, frozenset(settings.dsr_status_choices))
+    parsed.picked_dates = changed_picks(parsed.picked_dates, decode_shown_dates(params.get(SHOWN_DATES_PARAM)))
+    entries = [e for e in parsed.entries if e.work_package_id == wp_id]
+    picked = {k: v for k, v in parsed.picked_dates.items() if k == wp_id}
+    if parsed.errors:
+        return False, "Not saved: " + "; ".join(parsed.errors) + "."
+    if not entries:
+        typed = typed_values(inputs, wp_id)
+        if any(typed[k] for k in ("work", "remaining", "remaining_hours", "status")):
+            return False, ("Not saved: enter the hours worked to save this task. "
+                           "Leave every box empty to skip it.")
+        if not picked:
+            return (not explicit), ("Nothing to save yet: enter the hours worked and the work done."
+                                    if explicit else "")
+    lines: list[str] = []
+    ok = True
+    if entries:
+        changes = changed_rows(session, employee, today, [
+            TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done, status_id=e.new_status_id,
+                       remaining_work=e.remaining_work, remaining_hours=e.remaining_hours)
+            for e in entries])
+        problems = await _validate_tasks(op_client, employee, [c.work_package_id for c in changes], today,
+                                        TaskRules.from_settings(settings))
+        if problems:
+            return False, "Not saved. " + "; ".join(problems)
+        saved, problems = apply_form_rows(
+            session, employee=employee, today=today, changes=changes,
+            allowed_status_ids=frozenset(settings.dsr_status_choices),
+            go_live=settings.dsr_go_live_date, now=now or datetime.now(),
+        )
+        if problems:
+            return False, "Not saved: " + "; ".join(problems) + "."
+        if saved:
+            lines.append(f"✓ Saved #{wp_id}.")
+            if immediate_status_enabled(settings) and any(c.status_id is not None for c in changes):
+                pushed = await _push_status_for(session, op_client, settings, employee, today, wp_id,
+                                                now or datetime.now())
+                if pushed:
+                    lines.append(pushed)
+        elif explicit:
+            lines.append(f"#{wp_id} is already saved. Nothing changed.")
+    for line in await apply_date_changes(op_client, settings, employee, picked):
+        lines.append(line)
+        if line.startswith("Dates not changed"):
+            ok = False
+    return ok, "\n".join(lines)
+
+
+async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, settings: Settings,
+                    employee: Employee, today: date, now: datetime | None) -> dict[str, Any]:
+    """A button on a one-task DSR card: Save, Next, Back, Finish, or open a task (from the summary).
+
+    Save, Next, Back and Finish store the task on the card first. If that is refused, the person stays on the
+    card with the typed values and the reason. The card is replaced in place, so no new message is posted."""
+    params = common.get("parameters") or {}
+    if params.get("dsr_date") != today.isoformat():
+        return _text("This form is for a different day. Type DSR to open today's form.")
+    raw_task = str(params.get("task") or "")
+    action = params.get("do")
+    if not raw_task.isdigit() or action not in PAGE_ACTIONS:
+        return _text("That action is not available.")
+    wp_id = int(raw_task)
+    note, ok = "", True
+    if action != PAGE_OPEN:
+        ok, note = await _save_page_task(common, session, op_client, settings, employee, today, now, wp_id,
+                                         explicit=action == PAGE_SAVE)
+    listed = (await task_overview(op_client, employee, settings, today)).listed
+    prefill = prefill_for(session, employee, today)
+    ids = [t.work_package_id for t in listed]
+    target: int | None = wp_id
+    summary = False
+    if wp_id not in ids:  # closed or reassigned since the card was shown: go to the first task not reported
+        target = None
+        note = (note + "\n" if note else "") + f"#{wp_id} is no longer on your list."
+    elif ok and action == PAGE_NEXT:
+        index = ids.index(wp_id) + 1
+        summary, target = index >= len(ids), (ids[index] if index < len(ids) else None)
+    elif ok and action == PAGE_BACK:
+        target = ids[max(ids.index(wp_id) - 1, 0)]
+    elif ok and action == PAGE_FINISH:
+        summary, target = True, None
+    typed = typed_values(common.get("formInputs") or {}, wp_id) if not ok and target == wp_id else None
+    if summary:
+        body = _summary_card(employee, today, listed, prefill, note or None)
+    else:
+        body = await _page_card(op_client, settings, employee, today, listed, prefill, target_id=target,
+                                note=note or None, note_ok=ok, typed=typed)
+    return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **body}
 
 
 async def preview_text_for(session: Session, op_client: Any, employee: Employee, today: date) -> str:
@@ -801,6 +946,8 @@ async def handle_chat_event(
             return await _confirm_update(common, session, op_client, settings, employee, today, now)
         if common.get("invokedFunction") == SET_DATES_FUNCTION:
             return await _set_dates(common, op_client, settings, employee)
+        if common.get("invokedFunction") == PAGE_FUNCTION:
+            return await _dsr_page(common, session, op_client, settings, employee, today, now)
         if common.get("invokedFunction") != SUBMIT_FUNCTION:
             return _text("That action is not available.")
         params = common.get("parameters") or {}
