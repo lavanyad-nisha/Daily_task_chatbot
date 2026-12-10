@@ -2,7 +2,7 @@
 
 Rules (see docs/BUSINESS_RULES.md, "Task eligibility and reminders"):
 - Completed tasks are never listed or updated: closed in OpenProject (Closed, Rejected), or a status
-  in TaskRules.completed_status_ids (default Developed 8, Tested 10, Resolved 16, Passed 17).
+  in TaskRules.completed_status_ids (default Tested 10, Resolved 16, Passed 17). Developed (8) and Test failed (11) are still listed..
 - Eligible: open and not completed. The assignee is checked by the caller.
 - Listed (TASKS, DSR card, UPDATE/STATUS numbers): eligible and either past due (OVERDUE section),
   due within the next TaskRules.window_days days counting today (DUE_SOON section), or with no due
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Protocol
 
-DEFAULT_COMPLETED_STATUS_IDS: frozenset[int] = frozenset({8, 10, 16, 17})
+DEFAULT_COMPLETED_STATUS_IDS: frozenset[int] = frozenset({10, 16, 17})
 # Kept for existing imports: the default completed statuses (live OpenProject IDs).
 COMPLETED_STATUS_IDS = DEFAULT_COMPLETED_STATUS_IDS
 
