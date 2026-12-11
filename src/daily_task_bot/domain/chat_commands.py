@@ -47,6 +47,9 @@ def parse_command(text: str) -> Command:
     if word in ("UNLINK", "LINKED"):
         return Command(word)
 
+    if word in ("LINK", "ROUTE") and (shown := _list_request(word, parts[1:])) is not None:
+        return shown
+
     if word in ("LINK", "ROUTE", "UNROUTE"):
         rest = parts[1:]
         refresh = len(rest) > 1 and rest[-1].casefold() == "refresh"
@@ -105,6 +108,24 @@ def parse_command(text: str) -> Command:
 
 def _is_clock_time(value: str) -> bool:
     return re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value) is not None
+
+
+def _list_request(word: str, rest: list[str]) -> Command | None:
+    """LINK / ROUTE with no name: show the numbered list. LINK 3: pick number 3 from it.
+
+    LIST_PROJECTS carries {"for": "LINK" or "ROUTE", "page": n, "refresh": bool}; PICK_PROJECT carries
+    {"for": ..., "number": n}. Anything else (a project name) returns None and is parsed as before.
+    """
+    refresh = bool(rest) and rest[-1].casefold() == "refresh"
+    if refresh:
+        rest = rest[:-1]
+    if not rest:
+        return Command("LIST_PROJECTS", {"for": word, "page": 1, "refresh": refresh})
+    if len(rest) == 2 and rest[0].casefold() == "page" and rest[1].isdigit():
+        return Command("LIST_PROJECTS", {"for": word, "page": max(int(rest[1]), 1), "refresh": refresh})
+    if len(rest) == 1 and rest[0].isdigit():
+        return Command("PICK_PROJECT", {"for": word, "number": int(rest[0]), "refresh": refresh})
+    return None
 
 
 def _task_number(value: str) -> int | None:

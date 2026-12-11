@@ -27,6 +27,7 @@ from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, External
 from daily_task_bot.domain.chat_cards import (
     CANCEL_UPDATE_FUNCTION,
     CONFIRM_UPDATE_FUNCTION,
+    LIST_PAGE_FUNCTION,
     PAGE_ACTIONS,
     PAGE_BACK,
     PAGE_FINISH,
@@ -45,6 +46,7 @@ from daily_task_bot.domain.chat_cards import (
     assignee_from_inputs,
     build_dsr_summary_card,
     build_due_card,
+    build_project_list_card,
     build_reassign_card,
     build_task_form_card,
     build_task_page_card,
@@ -63,7 +65,7 @@ from daily_task_bot.domain.chat_cards import (
     parse_update_form,
     start_field,
 )
-from daily_task_bot.domain.chat_commands import HELP_TEXT, parse_command
+from daily_task_bot.domain.chat_commands import HELP_TEXT, Command, parse_command
 from daily_task_bot.domain.task_window import (
     DUE_SOON,
     NO_DUE,
@@ -92,9 +94,15 @@ from daily_task_bot.services.routing_sync import load_routes, roles_by_project
 from daily_task_bot.services.routing_targets import load_projects, resolve_project_spaces
 from daily_task_bot.services.space_links import (
     describe_link,
+    clients_to_list,
     link_space,
+    list_page,
     linked_client,
+    pick_from_list,
+    project_list_reply,
+    route_marks,
     route_sub_project,
+    sub_projects_to_list,
     unlink_space,
     unroute_sub_project,
 )
@@ -841,6 +849,9 @@ async def _handle_space_rules(event: dict[str, Any], *, session: Session, settin
             return _text("Only bot admins can link, unlink or route this space.")
         if command.error:
             return _text(command.error)
+        if command.name == "LIST_PROJECTS":
+            body = await _project_list(command, session=session, op_client=op_client, space_id=space_id)
+            return {**body, "privateMessageViewer": {"name": user}} if settings.private_project_lists else body
         return _text(await _run_space_admin(command, session=session, op_client=op_client,
                                             space_id=space_id, user=user))
     if command.name in PRIVATE_ONLY_COMMANDS:
@@ -872,11 +883,28 @@ def _matches(projects: list[Any], query: str) -> list[Any]:
     return find_by_name(projects, query)
 
 
+async def _pick_project(command: Any, *, session: Session, op_client: Any, space_id: str, user: str) -> str:
+    """LINK 3 or ROUTE 3: the project at that position in the list LINK or ROUTE shows."""
+    word, number = command.args["for"], command.args["number"]
+    items, heading, _marks = await _list_items(word, session=session, op_client=op_client, space_id=space_id,
+                                               refresh=command.args["refresh"])
+    if heading is None:
+        return items
+    matches, problem = pick_from_list(items, number, command=word)
+    if problem:
+        return problem
+    if word == "LINK":
+        return link_space(session, space_id=space_id, query=str(number), linked_by=user, matches=matches)
+    return route_sub_project(session, space_id=space_id, query=str(number), routed_by=user, sub_projects=matches)
+
+
 async def _run_space_admin(command: Any, *, session: Session, op_client: Any, space_id: str, user: str) -> str:
     """LINK, UNLINK, ROUTE and UNROUTE. The OpenProject project list is cached for an hour."""
     query, refresh = command.args.get("query", ""), command.args.get("refresh", False)
     if command.name == "UNLINK":
         return unlink_space(session, space_id=space_id)
+    if command.name == "PICK_PROJECT":
+        return await _pick_project(command, session=session, op_client=op_client, space_id=space_id, user=user)
     projects = await CATALOG.projects(op_client.list_projects, refresh=refresh)
     if command.name == "LINK":
         matches = _matches(projects, query)
@@ -899,6 +927,56 @@ async def _run_space_admin(command: Any, *, session: Session, op_client: Any, sp
 
 def _text(message: str) -> dict[str, Any]:
     return {"text": message}
+
+
+async def _project_list(command: Any, *, session: Session, op_client: Any, space_id: str) -> dict[str, Any]:
+    """LINK or ROUTE with no name: the numbered list of projects to pick from.
+
+    A list of one page is plain text. A longer list is a card with Previous and Next buttons.
+    """
+    word, page, refresh = command.args["for"], command.args["page"], command.args["refresh"]
+    items, heading, marks = await _list_items(word, session=session, op_client=op_client, space_id=space_id,
+                                              refresh=refresh)
+    if heading is None:  # no client yet: items holds the reason
+        return _text(items)
+    lines, total = list_page(items, page, marks)
+    if total <= 1 or not lines:  # one page, an empty list, or a page past the end: the plain text says which
+        return _text(project_list_reply(items, command=word, page=page, heading=heading, marks=marks))
+    return build_project_list_card(command=word, heading=heading, lines=lines, page=page, pages=total)
+
+
+async def _project_list_click(event: dict[str, Any], *, session: Session, op_client: Any,
+                              settings: Settings) -> dict[str, Any]:
+    """Previous / Next under a LINK or ROUTE list: the same card, one page over. Admins only."""
+    user = (event.get("user") or {}).get("name")
+    space_id = (event.get("space") or {}).get("name")
+    if user not in set(settings.bot_admin_chat_user_ids):
+        return _text("Only bot admins can link, unlink or route this space.")
+    params = (event.get("common") or {}).get("parameters") or {}
+    word, page = params.get("for"), params.get("page", "")
+    if word not in ("LINK", "ROUTE") or not page.isdigit() or not space_id:
+        return _text("That action is not available.")
+    body = await _project_list(Command("LIST_PROJECTS", {"for": word, "page": max(int(page), 1), "refresh": False}),
+                               session=session, op_client=op_client, space_id=space_id)
+    return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **body}
+
+
+async def _list_items(word: str, *, session: Session, op_client: Any, space_id: str, refresh: bool) -> Any:
+    """(items, heading, marks) for the list, or (reason, None, None) when ROUTE has no client to list under.
+
+    The same function builds the list for LINK 3 / ROUTE 3, so the number always counts the same list.
+    """
+    projects = await CATALOG.projects(op_client.list_projects, refresh=refresh)
+    if word == "LINK":
+        return (clients_to_list(projects),
+                "Which project should this space be linked to? Reply with LINK and the number, for example LINK 2.",
+                None)
+    client = linked_client(session, space_id=space_id)
+    if client is None:
+        return "Link this space to a client first, with LINK [client name].", None, None
+    items = sub_projects_to_list(projects, client.openproject_project_id)
+    marks = route_marks(session, space_id=space_id, sub_projects=items)
+    return (items, f"Sub-projects of {client.name}. Reply with ROUTE and the number, for example ROUTE 2.", marks)
 
 
 async def _validate_tasks(op_client: Any, employee: Employee, work_package_ids: list[int], today: date,
@@ -1039,6 +1117,9 @@ async def handle_chat_event(
                                                op_client=op_client)
         if chat_reply is not None:
             return chat_reply
+
+    if kind == "CARD_CLICKED" and (event.get("common") or {}).get("invokedFunction") == LIST_PAGE_FUNCTION:
+        return await _project_list_click(event, session=session, op_client=op_client, settings=settings)
 
     employee = find_employee(session, event)
     if employee is not None and not is_pilot(settings, employee):

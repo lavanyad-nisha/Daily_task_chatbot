@@ -603,6 +603,29 @@ def _page_button(text: str, dsr_date: date, wp_id: int, action: str, task: "Card
     return button
 
 
+LIST_PAGE_FUNCTION = "project_list_page"
+
+
+def build_project_list_card(*, command: str, heading: str, lines: list[str], page: int, pages: int) -> dict[str, Any]:
+    """LINK / ROUTE list, one page, with Previous and Next buttons when there is more than one page.
+
+    The buttons carry the command (LINK or ROUTE) and the page to show; the click redraws this card.
+    """
+    def button(text: str, target: int) -> dict[str, Any]:
+        return {"text": text, "onClick": {"action": {"function": LIST_PAGE_FUNCTION, "parameters": [
+            {"key": "for", "value": command}, {"key": "page", "value": str(target)}]}}}
+
+    buttons = ([button("Previous", page - 1)] if page > 1 else []) + (
+        [button("Next", page + 1)] if page < pages else [])
+    widgets = [_text("<br>".join(html.escape(line, quote=False) for line in lines))]
+    if buttons:
+        widgets.append({"buttonList": {"buttons": buttons}})
+    return {"cardsV2": [{"cardId": f"{command.lower()}-list", "card": {
+        "header": {"title": heading, "subtitle": f"Page {page} of {pages}"},
+        "sections": [{"widgets": widgets}],
+    }}]}
+
+
 def assignee_from_inputs(form_inputs: dict[str, Any], wp_id: int) -> int | None:
     """The OpenProject user ID picked in the Reassign dropdown, or None when nobody was picked."""
     value = _value(form_inputs, assignee_field(wp_id))

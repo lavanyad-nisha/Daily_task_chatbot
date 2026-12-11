@@ -19,6 +19,7 @@ from typing import Any
 from daily_task_bot.domain.chat_cards import (
     CANCEL_UPDATE_FUNCTION,
     CONFIRM_UPDATE_FUNCTION,
+    LIST_PAGE_FUNCTION,
     PAGE_FUNCTION,
     REASSIGN_FUNCTION,
     SET_DATES_FUNCTION,
@@ -27,7 +28,7 @@ from daily_task_bot.domain.chat_cards import (
 
 ACTION_PARAM = "dtb_action"
 KNOWN_ACTIONS = frozenset({SUBMIT_FUNCTION, CONFIRM_UPDATE_FUNCTION, CANCEL_UPDATE_FUNCTION, SET_DATES_FUNCTION,
-                           PAGE_FUNCTION, REASSIGN_FUNCTION})
+                           PAGE_FUNCTION, REASSIGN_FUNCTION, LIST_PAGE_FUNCTION})
 
 
 def is_addon_event(event: Any) -> bool:

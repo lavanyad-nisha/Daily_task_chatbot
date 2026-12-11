@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     # the write. Needs DTB_DSR_FORM_STYLE=pages and live writes.
     reassign_enabled: bool = False
 
+    # The numbered project lists from LINK and ROUTE (no name) are sent so only the admin who asked sees them,
+    # because the LINK list names every client. Turn off if Chat does not show private replies in your setup.
+    private_project_lists: bool = True
+
     # Anthropic (Claude Haiku 5.5 for DSR summaries). Read from ANTHROPIC_API_KEY, not DTB_-prefixed.
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
 

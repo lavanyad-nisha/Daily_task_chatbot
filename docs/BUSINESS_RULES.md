@@ -282,7 +282,9 @@ Needs the TL's approval: it widens the write rule from status and progress field
 - A Chat space is linked to one client, and a client to one space (`space_links`). An unlinked space gets nothing.
 - In a space the bot must be @mentioned; commands are read from `message.argumentText` (text without the mention).
 - `LINK <name>`, `UNLINK`, `ROUTE <sub-project name>` and `UNROUTE <sub-project name>`: only users in `DTB_BOT_ADMIN_CHAT_USER_IDS`, only inside a space. `LINKED`: anyone in the space.
-- `LINK <name>` finds the OpenProject project with that exact name (ignoring capitals and extra spaces) and creates the client in the bot's database. `LINK <ID>` uses the project ID. No server change is needed.
+- `LINK <name>` finds the OpenProject project with that exact name (ignoring capitals and extra spaces) and creates the client in the bot's database. No server change is needed.
+- `LINK` or `ROUTE` with no name shows a numbered list, and `LINK 3` or `ROUTE 3` picks number 3 from it. `LINK` lists the top-level projects (the clients), `ROUTE` lists the sub-projects under this space's client and marks those already routed. The list is sorted by name, so the same projects always get the same numbers. A number is a position in the list, **not** an OpenProject project ID. A long list is split into pages and shown as a card with **Previous** and **Next** buttons (only a bot admin can press them; `LINK page 2` also works), and the numbers carry on across pages. A list that fits one page is plain text.
+- The list is sent as a private reply, seen only by the admin who asked, because the `LINK` list names every client (`DTB_PRIVATE_PROJECT_LISTS`, default true). Only bot admins get a list.
 - A space belongs to one client. A client may have several spaces.
 - `ROUTE <name>` sends one sub-project under the space's client to that space. One sub-project goes to one space.
 - Project lookups are cached for one hour. `LINK <name> refresh` reads OpenProject again. A name that is not in the cached list is read once more before it is reported as missing.
