@@ -10,14 +10,14 @@ Admin checks and the OpenProject lookup happen in the chat handler. These functi
 they are given, so they can be tested without OpenProject.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from daily_task_bot.clients.openproject import ProjectRecord
 from daily_task_bot.db.models import Client, ProjectSpaceRoute, SpaceLink
-from daily_task_bot.services.project_catalog import find_by_id, normalise
+from daily_task_bot.services.project_catalog import descendants, find_by_id, normalise
 
 NOT_LINKED = "This space is not linked to a client."
 
@@ -132,3 +132,82 @@ def unroute_sub_project(session: Session, *, space_id: str, query: str,
     session.delete(route)
     session.flush()
     return f"Unrouted {project.name} from this space."
+
+
+# ---- numbered lists for LINK and ROUTE -------------------------------------------------------
+#
+# LINK or ROUTE with no name shows a numbered list; "LINK 3" then picks number 3. The numbers are
+# positions in a list sorted by name, so the same project list always gives the same numbers.
+
+PAGE_CHARS = 3000  # a Chat text message holds about 4000 characters; this leaves room for the heading
+
+
+def clients_to_list(projects: Sequence[ProjectRecord]) -> list[ProjectRecord]:
+    """The projects a space can be linked to: the top-level ones (a client is the project at the top)."""
+    return _by_name([p for p in projects if p.parent_id is None])
+
+
+def sub_projects_to_list(projects: Sequence[ProjectRecord], client_id: int) -> list[ProjectRecord]:
+    """Every sub-project under the client, at any depth, as ROUTE accepts them."""
+    return _by_name(descendants(projects, client_id))
+
+
+def _by_name(projects: Sequence[ProjectRecord]) -> list[ProjectRecord]:
+    return sorted(projects, key=lambda p: (normalise(p.name), p.id))
+
+
+def route_marks(session: Session, *, space_id: str, sub_projects: Sequence[ProjectRecord]) -> dict[int, str]:
+    """Which listed sub-projects already have a route, so the list can say so."""
+    ids = [p.id for p in sub_projects]
+    if not ids:
+        return {}
+    routes = session.scalars(select(ProjectSpaceRoute).where(ProjectSpaceRoute.openproject_project_id.in_(ids)))
+    return {r.openproject_project_id: ("already routed to this space" if r.space_id == space_id
+                                       else "routed to another space") for r in routes}
+
+
+def _pages(lines: Sequence[str], limit: int = PAGE_CHARS) -> list[list[str]]:
+    pages: list[list[str]] = [[]]
+    size = 0
+    for line in lines:
+        if pages[-1] and size + len(line) + 1 > limit:
+            pages.append([])
+            size = 0
+        pages[-1].append(line)
+        size += len(line) + 1
+    return pages
+
+
+def list_page(items: Sequence[ProjectRecord], page: int,
+              marks: Mapping[int, str] | None = None) -> tuple[list[str], int]:
+    """(the numbered lines of that page, how many pages there are). Numbers run across pages, so page 2 does
+    not start again at 1. A page past the end gives no lines."""
+    marks = marks or {}
+    lines = [f"{n}. {p.name}" + (f" ({marks[p.id]})" if p.id in marks else "")
+             for n, p in enumerate(items, start=1)]
+    pages = _pages(lines)
+    return (pages[page - 1] if 1 <= page <= len(pages) else []), len(pages)
+
+
+def project_list_reply(items: Sequence[ProjectRecord], *, command: str, page: int, heading: str,
+                       marks: Mapping[int, str] | None = None) -> str:
+    """One page of the numbered list as plain text."""
+    if not items:
+        return heading + "\n\nThere is nothing to list."
+    lines, total = list_page(items, page, marks)
+    if not lines:
+        return f"There is no page {page}. The list has {total} page(s): type {command} page 1."
+    text = f"{heading}\n\n" + "\n".join(lines)
+    if total > 1:
+        more = f" Type {command} page {page + 1} for the next page." if page < total else ""
+        text += f"\n\nPage {page} of {total}.{more}"
+    return text
+
+
+def pick_from_list(items: Sequence[ProjectRecord], number: int, *, command: str) -> tuple[list[ProjectRecord], str | None]:
+    """(matches, problem) for "LINK 3": the project at that position, or why there is none."""
+    if not items:
+        return [], f"There is nothing to pick from. Type {command} to see the list."
+    if not 1 <= number <= len(items):
+        return [], f"There is no number {number}. Type {command} to see the list (1 to {len(items)})."
+    return [items[number - 1]], None

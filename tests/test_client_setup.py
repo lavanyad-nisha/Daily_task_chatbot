@@ -148,8 +148,21 @@ def test_link_refresh_word_asks_for_a_fresh_project_list():
     assert cmd.args == {"query": "Duroflex", "refresh": True}
 
 
-def test_link_with_no_name_gets_the_usage_message():
-    assert parse_command("LINK").error == "Use: LINK [name or ID]"
+def test_link_and_route_with_no_name_ask_for_the_list():
+    assert parse_command("LINK").name == "LIST_PROJECTS"
+    assert parse_command("ROUTE").args == {"for": "ROUTE", "page": 1, "refresh": False}
+    assert parse_command("LINK page 2").args["page"] == 2
+    assert parse_command("LINK refresh").args["refresh"] is True
+
+
+def test_a_number_after_link_or_route_picks_from_the_list():
+    cmd = parse_command("LINK 3")
+    assert cmd.name == "PICK_PROJECT" and cmd.args["number"] == 3 and cmd.args["for"] == "LINK"
+    assert parse_command("ROUTE 12").args["number"] == 12
+
+
+def test_unroute_with_no_name_still_gets_the_usage_message():
+    assert parse_command("UNROUTE").error == "Use: UNROUTE [name or ID]"
 
 
 def test_route_and_unroute_take_the_sub_project_name():
@@ -198,8 +211,9 @@ def test_link_creates_the_client_from_the_openproject_project(session):
 
 
 @pytestmark_db
-def test_link_by_project_id_works(session):
-    assert _run(session, _event("LINK 45"), FakeOpenProject()) == "Linked this space to Duroflex."
+def test_link_by_list_number_links_that_project(session):
+    # Top-level projects by name: 1 Duroflex, 2 GPL, 3 L&T Valves, 4-5 Shared Name, 6 TVS.
+    assert _run(session, _event("LINK 1"), FakeOpenProject()) == "Linked this space to Duroflex."
 
 
 @pytestmark_db
@@ -390,3 +404,185 @@ def test_route_finds_a_sub_project_made_after_the_list_was_cached(session):
     _run(session, _event("LINK Duroflex"), op)
     op.projects.append(ProjectRecord(70, "Duroflex - UAT", 45))  # created in OpenProject a minute ago
     assert _run(session, _event("ROUTE Duroflex - UAT"), op) == "Routed Duroflex - UAT to this space."
+
+
+# ---- numbered lists for LINK and ROUTE ----------------------------------------------------------
+
+def _full(session, text, *, settings=None, **kwargs):
+    return asyncio.run(chat_events.handle_chat_event(_event(text, **kwargs), session=session,
+                                                     op_client=FakeOpenProject(), settings=settings or _settings(),
+                                                     now=None))
+
+
+@pytestmark_db
+def test_link_with_no_name_lists_the_top_level_projects_by_name(session):
+    reply = _full(session, "LINK")
+    lines = reply["text"].splitlines()
+    assert "1. Duroflex" in lines and "2. GPL" in lines and "6. TVS" in lines
+    assert not any("Sub - Phase" in line or "Duroflex - QA" in line for line in lines)  # sub-projects are not clients
+
+
+@pytestmark_db
+def test_the_link_list_is_private_to_the_admin(session):
+    reply = _full(session, "LINK")
+    assert reply["privateMessageViewer"] == {"name": ADMIN}
+
+
+@pytestmark_db
+def test_the_list_can_be_sent_to_the_whole_space_when_private_replies_are_off(session):
+    reply = _full(session, "LINK", settings=Settings(_env_file=None, bot_admin_chat_user_ids=[ADMIN],
+                                                     private_project_lists=False))
+    assert "privateMessageViewer" not in reply and reply["text"].startswith("Which project")
+
+
+@pytestmark_db
+def test_the_private_viewer_survives_the_add_on_wrapper(session):
+    from daily_task_bot.api.addon import to_addon_response
+    body = _full(session, "LINK")
+    wrapped = to_addon_response(body, "https://bot.example/chat", "MESSAGE")
+    message = wrapped["hostAppDataAction"]["chatDataAction"]["createMessageAction"]["message"]
+    assert message["privateMessageViewer"] == {"name": ADMIN}
+
+
+@pytestmark_db
+def test_a_member_cannot_see_the_list(session):
+    reply = _full(session, "LINK", user=MEMBER)
+    assert "Only bot admins" in reply["text"] and "privateMessageViewer" not in reply
+
+
+@pytestmark_db
+def test_route_list_shows_only_sub_projects_of_this_spaces_client_and_marks_routes(session):
+    _full(session, "LINK 1")  # Duroflex
+    _full(session, "LINK Duroflex", space=OTHER)
+    _full(session, "ROUTE Duroflex - QA", space=OTHER)
+    reply = _full(session, "ROUTE")["text"]
+    assert "1. Duroflex - Dev" in reply
+    assert "2. Duroflex - QA (routed to another space)" in reply
+    assert "GPL" not in reply
+
+
+@pytestmark_db
+def test_route_by_list_number_routes_that_sub_project(session):
+    _full(session, "LINK 1")
+    assert _full(session, "ROUTE 1")["text"] == "Routed Duroflex - Dev to this space."
+    assert "already routed to this space" in _full(session, "ROUTE")["text"]
+
+
+@pytestmark_db
+def test_route_list_needs_a_linked_client(session):
+    assert "Link this space to a client first" in _full(session, "ROUTE")["text"]
+    assert "Link this space to a client first" in _full(session, "ROUTE 1")["text"]
+
+
+@pytestmark_db
+def test_a_number_outside_the_list_is_refused_and_changes_nothing(session):
+    reply = _full(session, "LINK 99")["text"]
+    assert "There is no number 99" in reply and "1 to 6" in reply
+    assert session.scalar(select(SpaceLink).where(SpaceLink.space_id == SPACE)) is None
+    assert "There is no number 0" in _full(session, "LINK 0")["text"]
+
+
+@pytestmark_db
+def test_list_and_pick_use_the_same_numbering(session):
+    listed = _full(session, "LINK")["text"].splitlines()
+    for line in listed:
+        number, _, name = line.partition(". ")
+        if number.isdigit() and name == "TVS":
+            assert _full(session, f"LINK {number}")["text"] == "Linked this space to TVS."
+
+
+MANY = [ProjectRecord(1000 + i, f"Client number {i:03d} " + "x" * 40, None) for i in range(120)]
+
+
+def _many(session, event):
+    return asyncio.run(chat_events.handle_chat_event(event, session=session, op_client=FakeOpenProject(MANY),
+                                                     settings=_settings(), now=None))
+
+
+def _card_parts(body):
+    card = body["cardsV2"][0]["card"]
+    widgets = card["sections"][0]["widgets"]
+    text = widgets[0]["textParagraph"]["text"]
+    buttons = [b for w in widgets[1:] for b in w["buttonList"]["buttons"]]
+    return card["header"], text, buttons
+
+
+def _click(page, *, word="LINK", user=ADMIN):
+    return {"type": "CARD_CLICKED", "user": {"name": user}, "space": {"name": SPACE, "type": "ROOM"},
+            "common": {"invokedFunction": "project_list_page", "parameters": {"for": word, "page": str(page)}}}
+
+
+@pytestmark_db
+def test_a_long_list_is_a_card_with_a_next_button_and_numbers_continue(session):
+    first = _many(session, _event("LINK"))
+    header, text, buttons = _card_parts(first)
+    assert header["subtitle"].startswith("Page 1 of ")
+    assert [b["text"] for b in buttons] == ["Next"]  # no Previous on the first page
+    assert "1. Client number 000" in text and len(text) < 4000
+    assert first["privateMessageViewer"] == {"name": ADMIN}
+
+    second = _many(session, _click(2))
+    header, text, buttons = _card_parts(second)
+    assert second["actionResponse"] == {"type": "UPDATE_MESSAGE"}
+    assert header["subtitle"].startswith("Page 2 of ")
+    assert "Previous" in [b["text"] for b in buttons]
+    first_number = int(text.split("<br>")[0].split(".")[0])
+    assert first_number > 1  # page 2 carries on from page 1
+    assert "privateMessageViewer" not in second  # an update keeps the message's own visibility
+    assert _many(session, _event(f"LINK {first_number}"))["text"].startswith("Linked this space to Client number")
+
+
+@pytestmark_db
+def test_the_last_page_has_only_a_previous_button(session):
+    header, _, _ = _card_parts(_many(session, _event("LINK")))
+    last = int(header["subtitle"].split(" of ")[1])
+    _, _, buttons = _card_parts(_many(session, _click(last)))
+    assert [b["text"] for b in buttons] == ["Previous"]
+
+
+@pytestmark_db
+def test_typing_a_page_number_still_works_and_a_page_past_the_end_is_refused(session):
+    assert "cardsV2" in _many(session, _event("LINK page 2"))
+    assert "There is no page 99" in _many(session, _event("LINK page 99"))["text"]
+
+
+@pytestmark_db
+def test_only_an_admin_can_use_the_page_buttons(session):
+    reply = _many(session, _click(2, user=MEMBER))
+    assert "Only bot admins" in reply["text"] and "cardsV2" not in reply
+
+
+@pytestmark_db
+def test_route_buttons_page_the_route_list(session):
+    subs = [ProjectRecord(5000 + i, f"Sub project {i:03d} " + "y" * 40, 1000) for i in range(120)]
+    op = FakeOpenProject(MANY + subs)  # one fake for every call: the project list is cached
+    asyncio.run(chat_events.handle_chat_event(_event("LINK Client number 000 " + "x" * 40), session=session,
+                                              op_client=op, settings=_settings(), now=None))
+    out = asyncio.run(chat_events.handle_chat_event(_click(2, word="ROUTE"), session=session, op_client=op,
+                                                    settings=_settings(), now=None))
+    header, text, _ = _card_parts(out)
+    assert header["title"].startswith("Sub-projects of Client number 000") and "Sub project" in text
+
+
+def test_the_page_button_survives_the_add_on_wrapper():
+    from daily_task_bot.api.addon import ACTION_PARAM, to_addon_response
+    from daily_task_bot.domain.chat_cards import build_project_list_card
+    body = build_project_list_card(command="LINK", heading="Which?", lines=["1. A", "2. B"], page=1, pages=2)
+    wrapped = to_addon_response(body, "https://bot.example/chat", "MESSAGE")
+    card = wrapped["hostAppDataAction"]["chatDataAction"]["createMessageAction"]["message"]["cardsV2"][0]["card"]
+    action = card["sections"][0]["widgets"][1]["buttonList"]["buttons"][0]["onClick"]["action"]
+    assert action["function"] == "https://bot.example/chat"
+    assert {"key": ACTION_PARAM, "value": "project_list_page"} in action["parameters"]
+
+
+def test_list_names_are_escaped_in_the_card():
+    from daily_task_bot.domain.chat_cards import build_project_list_card
+    body = build_project_list_card(command="LINK", heading="x", lines=["1. <b>Evil</b> & Co"], page=1, pages=1)
+    text = body["cardsV2"][0]["card"]["sections"][0]["widgets"][0]["textParagraph"]["text"]
+    assert "<b>" not in text and "&lt;b&gt;Evil&lt;/b&gt; &amp; Co" in text
+
+
+@pytestmark_db
+def test_the_list_is_not_available_in_a_private_chat(session):
+    reply = _full(session, "LINK", space="spaces/DM1", space_type="DIRECT_MESSAGE")
+    assert "work inside the client's Chat space" in reply["text"]
