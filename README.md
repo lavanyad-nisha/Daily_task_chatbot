@@ -71,8 +71,10 @@ account. `api/addon.py` converts them to the plain Chat event shape and wraps re
   Tokens from any other signer are refused, even with the right audience.
 - Employees are matched by Chat user ID. The first time, an employee without a Chat user ID is
   linked by the Google-verified email in the event. An existing link is never replaced.
-- Only Chat user IDs in `DTB_PILOT_CHAT_USER_IDS` can use the commands. The server log shows the
-  ID of anyone who is refused (`chat user not in pilot list: users/...`).
+- Only people on a pilot list can use the commands: their Chat user ID in `DTB_PILOT_CHAT_USER_IDS`,
+  or their work email in `DTB_PILOT_EMAILS` (no case difference). An email works from the person's
+  first message, because that message links their Chat ID. Reminders go only to people whose Chat ID
+  is linked. The server log shows anyone who is refused (`chat user not in pilot list: users/...`).
 
 ## Docker
 

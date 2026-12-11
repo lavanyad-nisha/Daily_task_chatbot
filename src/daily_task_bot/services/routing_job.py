@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from daily_task_bot.config import Settings
+from daily_task_bot.config import Settings, is_pilot
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, RoutedPost
 from daily_task_bot.domain.chat_cards import project_heading
 from daily_task_bot.services.chat_events import local_today
@@ -147,13 +147,12 @@ async def run_routing_cycle(session_factory: sessionmaker, settings: Settings, o
 
     statuses = await op_client.get_statuses()
     projects = await load_projects(op_client)
-    pilot = set(settings.pilot_chat_user_ids)
     with session_factory() as session:
         employees = [
             e for e in session.scalars(select(Employee).where(
                 Employee.is_active.is_(True), Employee.chat_user_id.is_not(None),
                 Employee.openproject_user_id.is_not(None))).all()
-            if e.chat_user_id in pilot
+            if is_pilot(settings, e)
         ]
         routes = load_routes(session)
         for employee in employees:

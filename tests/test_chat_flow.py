@@ -281,6 +281,42 @@ def test_employee_outside_the_pilot_is_not_served(session):
     assert "not enabled" in body["text"]
 
 
+def test_pilot_by_email_is_served_from_the_first_message_and_linked(session):
+    emp = Employee(name="Ravi", email="ravi.k@example.com", openproject_user_id=OP_USER, chat_user_id=None,
+                   is_active=True)
+    session.add(emp)
+    session.flush()
+    settings = _settings(pilot_chat_user_ids=[], pilot_emails=[" Ravi.K@Example.com "])
+    body = _handle(session, {"type": "MESSAGE", "space": {"name": "spaces/DM2", "spaceType": "DIRECT_MESSAGE"},
+                             "user": {"name": "users/555", "email": "ravi.k@example.com"},
+                             "message": {"text": "dsr"}}, settings=settings)
+    assert "not enabled" not in str(body) and "cardsV2" in body
+    assert emp.chat_user_id == "users/555"
+
+
+def test_email_not_on_either_pilot_list_is_not_served(session):
+    _employee(session, chat="users/889")
+    settings = _settings(pilot_chat_user_ids=[], pilot_emails=["someone.else@example.com"])
+    body = _handle(session, {"type": "MESSAGE", "space": {"name": "spaces/DM1", "spaceType": "DIRECT_MESSAGE"},
+                             "user": {"name": "users/889"}, "message": {"text": "dsr"}}, settings=settings)
+    assert "not enabled" in body["text"]
+
+
+@pytest.mark.usefixtures("cleanup")
+def test_reminders_go_to_pilot_emails_too(engine):
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _employee(s, chat=CHAT_USER)
+        e2 = _employee(s, chat="users/998", op=78)
+        _employee(s, chat="users/997", op=79)  # on neither list
+        s.commit()
+        email = e2.email.upper()
+    gchat = FakeGChat()
+    result = asyncio.run(send_evening_reminders(factory, _settings(pilot_emails=[email]), FakeOpenProject(),
+                                                gchat, now=NOW))
+    assert result["sent"] == 2 and len(gchat.cards) == 2
+
+
 @pytest.mark.usefixtures("cleanup")
 def test_reminders_go_only_to_pilot_employees(engine):
     factory = make_session_factory(engine)

@@ -22,7 +22,7 @@ from google.oauth2 import id_token
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from daily_task_bot.config import Settings
+from daily_task_bot.config import Settings, is_pilot
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, ExternalSyncRecord, TaskReassignment
 from daily_task_bot.domain.chat_cards import (
     CANCEL_UPDATE_FUNCTION,
@@ -1041,7 +1041,7 @@ async def handle_chat_event(
             return chat_reply
 
     employee = find_employee(session, event)
-    if employee is not None and employee.chat_user_id not in set(settings.pilot_chat_user_ids):
+    if employee is not None and not is_pilot(settings, employee):
         log.info("chat user not in pilot list: %s (%s)", employee.chat_user_id, employee.email)
         return _text("The DSR bot is not enabled for your account yet.")
     if employee is None:
