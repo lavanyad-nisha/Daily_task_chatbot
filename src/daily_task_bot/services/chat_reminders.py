@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from daily_task_bot.config import Settings
+from daily_task_bot.config import Settings, is_pilot
 from daily_task_bot.db.models import Employee, ReminderSent
 from daily_task_bot.domain.leave import is_working_day
 from daily_task_bot.domain.task_window import TaskRules, is_in_plan
@@ -79,7 +79,7 @@ async def send_morning_plans(session_factory: sessionmaker, settings: Settings, 
         employees = session.scalars(select(Employee).where(
             Employee.is_active.is_(True), Employee.chat_user_id.is_not(None),
             Employee.openproject_user_id.is_not(None))).all()
-        employees = [e for e in employees if e.chat_user_id in set(settings.pilot_chat_user_ids)]
+        employees = [e for e in employees if is_pilot(settings, e)]
         pending = [e for e in employees if not _already_sent(session, e.id, "morning", today)]
         counts["skipped"] = len(employees) - len(pending)
         if not pending:
@@ -112,7 +112,7 @@ async def send_evening_reminders(session_factory: sessionmaker, settings: Settin
         employees = session.scalars(select(Employee).where(
             Employee.is_active.is_(True), Employee.chat_user_id.is_not(None),
             Employee.openproject_user_id.is_not(None))).all()
-        employees = [e for e in employees if e.chat_user_id in set(settings.pilot_chat_user_ids)]
+        employees = [e for e in employees if is_pilot(settings, e)]
         for employee in employees:
             if _already_sent(session, employee.id, "evening", today):
                 counts["skipped"] += 1

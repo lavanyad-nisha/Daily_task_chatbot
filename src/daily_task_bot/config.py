@@ -3,7 +3,7 @@
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr
@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     morning_send_time: str = "09:30"
     # Pilot: the only Chat user IDs that receive reminders or may submit a DSR. Empty = nobody.
     pilot_chat_user_ids: list[str] = Field(default_factory=list)
+    # Pilot by work email as well: an employee with one of these emails is enabled from their first message
+    # (the bot links their Chat ID then). Compared without case. Either list is enough.
+    pilot_emails: list[str] = Field(default_factory=list)
     # The Chat app's display name (what people type after @). Must match the name in the Chat API config.
     bot_name: str = "InsightBot"
     # Space linking (T1): only these Chat users can run LINK, UNLINK and LINKED. Empty = nobody.
@@ -100,6 +103,16 @@ class Settings(BaseSettings):
 
 
 PLACEHOLDER_SUFFIXES = (".example.com", ".example.org", ".example.net")
+
+
+def is_pilot(settings: "Settings", employee: Any) -> bool:
+    """True when the employee may use the bot: their Chat user ID or their email is on a pilot list."""
+    if employee is None:
+        return False
+    if employee.chat_user_id and employee.chat_user_id in set(settings.pilot_chat_user_ids):
+        return True
+    email = str(getattr(employee, "email", None) or "").strip().casefold()
+    return bool(email) and email in {e.strip().casefold() for e in settings.pilot_emails}
 
 
 def jibble_configuration_problems(settings: "Settings") -> list[str]:
