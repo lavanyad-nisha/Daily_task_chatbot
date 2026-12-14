@@ -18,6 +18,7 @@ from alembic.config import Config
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from daily_task_bot.api.addon import KNOWN_ACTIONS, to_chat_event
 from daily_task_bot.clients.openproject import Status, WorkPackageDetail
 from daily_task_bot.config import Settings, get_settings
 from daily_task_bot.db.engine import assert_test_database, make_engine, make_session_factory
@@ -327,6 +328,42 @@ def test_reminders_go_only_to_pilot_employees(engine):
     gchat = FakeGChat()
     result = asyncio.run(send_evening_reminders(factory, _settings(), FakeOpenProject(), gchat, now=NOW))
     assert result["sent"] == 1 and len(gchat.cards) == 1
+
+
+@pytest.mark.usefixtures("cleanup")
+@pytest.mark.parametrize("style", ["pages", "single"])
+def test_evening_reminder_buttons_call_the_endpoint_and_work_when_clicked(engine, style):
+    """Chat calls the function named on a button. For an add-on that must be the endpoint URL."""
+    url = "https://bot.example.com/chat"
+    factory = make_session_factory(engine)
+    with factory() as s:
+        _employee(s)
+        s.commit()
+    gchat = FakeGChat()
+    settings = _settings(chat_endpoint_audience=url, dsr_form_style=style, task_window_days=14)
+    asyncio.run(send_evening_reminders(factory, settings, FakeOpenProject(), gchat, now=NOW))
+
+    def actions(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("action"), dict):
+                yield node["action"]
+            for value in node.values():
+                yield from actions(value)
+        elif isinstance(node, list):
+            for item in node:
+                yield from actions(item)
+
+    found = list(actions(gchat.cards[0][1]))
+    assert found and {a["function"] for a in found} == {url}
+    names = [{p["key"]: p["value"] for p in a["parameters"]}["dtb_action"] for a in found]
+    assert ("dsr_page" if style == "pages" else "submit_dsr") in names
+    for action in found:  # a click comes back as a known action, not "not available"
+        event = to_chat_event({"chat": {"user": {"name": CHAT_USER}, "buttonClickedPayload": {}},
+                               "commonEventObject": {"parameters": {p["key"]: p["value"]
+                                                                    for p in action["parameters"]}}})
+        assert event["common"]["invokedFunction"] in KNOWN_ACTIONS
+        with factory() as s:
+            assert "not available" not in str(_handle(s, event, settings=settings))
 
 
 class CountingOpenProject(FakeOpenProject):
