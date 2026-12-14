@@ -88,6 +88,15 @@ def _point_actions_at_endpoint(node: Any, endpoint_url: str) -> None:
             _point_actions_at_endpoint(item, endpoint_url)
 
 
+def for_direct_post(body: dict[str, Any], endpoint_url: str | None) -> dict[str, Any]:
+    """A copy of a card the bot posts by itself (the evening reminder), with its buttons pointed at the endpoint.
+    An add-on's button must name the endpoint URL; a bare name like "dsr_page" makes every click fail in Chat."""
+    message = copy.deepcopy(body)
+    if endpoint_url:
+        _point_actions_at_endpoint(message, endpoint_url)
+    return message
+
+
 def to_addon_response(body: dict[str, Any], endpoint_url: str, event_type: str | None) -> dict[str, Any]:
     """Wrap a plain Chat message body ({"text": ...} or {"cardsV2": [...]}) as an add-on reply."""
     if event_type == "REMOVED_FROM_SPACE" or not body:

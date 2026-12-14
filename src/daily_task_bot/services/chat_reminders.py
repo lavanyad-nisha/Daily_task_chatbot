@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from daily_task_bot.api.addon import for_direct_post
 from daily_task_bot.config import Settings, is_pilot
 from daily_task_bot.db.models import Employee, ReminderSent
 from daily_task_bot.domain.leave import is_working_day
@@ -119,7 +120,8 @@ async def send_evening_reminders(session_factory: sessionmaker, settings: Settin
                 continue
             try:
                 card = await dsr_card_for(session, op_client, settings, employee, today)
-                await _send_to(gchat, employee.chat_user_id, card)
+                await _send_to(gchat, employee.chat_user_id,
+                               for_direct_post(card, settings.chat_endpoint_audience))
                 _mark(session, employee.id, "evening", today)
                 session.commit()
                 counts["sent"] += 1
