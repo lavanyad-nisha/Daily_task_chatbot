@@ -217,6 +217,31 @@ def test_extra_hours_after_a_sent_time_entry_are_posted_as_a_second_entry_with_i
     assert len(op.creates) == 2
 
 
+@pytest.mark.parametrize("now_says, posted, held", [("5", ["PT3H0M", "PT2H0M"], ["3.00", "2.00"]),
+                                                    ("3", ["PT3H0M"], ["3.00"]),
+                                                    ("2", ["PT3H0M"], ["3.00"])])
+def test_hours_changed_while_a_lost_reply_hid_a_saved_time_entry_are_not_lost(factory, now_says, posted, held):
+    """OpenProject saved 3 h but the reply was lost. The employee changes the hours before the next attempt."""
+    sub_id, entry_id, _ = seed(factory, hours="3")
+    enqueue(factory, sub_id)
+    op = FakeOpenProject()
+    op.create_script = [OpenProjectTransportError("timeout")]
+    run(factory, op)
+    op.candidates = [TimeEntrySnapshot(id=950, comment=f"x [dtb:dsr-entry:{entry_id}:openproject_time]",
+                                       hours="PT3H", spent_on=None, work_package_id=WP, user_id=OP_USER)]
+    with factory() as s:
+        s.get(DsrEntry, entry_id).hours_spent = Decimal(now_says)
+        s.commit()
+    for later in (1, 2, 3):
+        run(factory, op, now=NOW + timedelta(hours=later))
+    assert [c["hours"] for c in op.creates] == posted
+    with factory() as s:
+        records = s.scalars(select(ExternalSyncRecord).where(
+            ExternalSyncRecord.dsr_entry_id == entry_id, ExternalSyncRecord.target == "openproject_time"
+        ).order_by(ExternalSyncRecord.revision)).all()
+        assert [(str(r.hours), r.status) for r in records] == [(h, "sent") for h in held]
+
+
 def test_sent_record_is_never_posted_again(factory):
     sub_id, _, _ = seed(factory)
     enqueue(factory, sub_id)

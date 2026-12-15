@@ -24,9 +24,10 @@ record, so a crash leaves a lease that expires instead of a stuck record.
 
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Protocol
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from daily_task_bot.clients.openproject import (
@@ -44,6 +45,7 @@ from daily_task_bot.domain.progress import (
     RemainingAboveWork,
     description_for_completion,
     hours_to_duration,
+    iso_duration_to_hours,
     progress_values,
 )
 from daily_task_bot.domain.sync_mapping import (
@@ -366,6 +368,27 @@ async def _check_work_package(
     return wp, None
 
 
+def _match_hours_found(session: Session, record: ExternalSyncRecord, entry: DsrEntry, *,
+                       hours: Decimal, logged: Decimal) -> None:
+    """An earlier attempt did reach OpenProject although its reply was lost. If the employee raised the hours
+    since then, OpenProject holds fewer than this record says: note what it really holds and queue the rest as
+    a further time entry, so no hours go missing."""
+    logged = logged.quantize(Decimal("0.01"))
+    if abs(hours - logged) < Decimal("0.02"):  # OpenProject keeps whole minutes, the DSR two decimals
+        return
+    record.hours = logged
+    if logged > hours:
+        return  # the bot never lowers logged time
+    latest = session.scalar(select(func.max(ExternalSyncRecord.revision)).where(
+        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == TARGET)) or 0
+    revision = latest + 1
+    session.add(ExternalSyncRecord(
+        dsr_entry_id=entry.id, employee_id=record.employee_id, target=TARGET, revision=revision,
+        hours=hours - logged, idempotency_key=openproject_time_idempotency_key(entry.id, revision),
+        payload_hash=payload_hash({"entry": entry.id, "revision": revision, "hours": str(hours - logged)}),
+        status="pending"))
+
+
 async def _process_time(
     session: Session, record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
     *, now: datetime, statuses, dry_run: bool, time_activity_id: int | None,
@@ -402,6 +425,10 @@ async def _process_time(
     if decision.action == "reuse":
         _mark_sent(record, str(decision.time_entry_id), now)
         record.hours = hours
+        found = next((c for c in candidates if c.id == decision.time_entry_id), None)
+        logged = iso_duration_to_hours(found.hours) if found is not None else None
+        if logged is not None:
+            _match_hours_found(session, record, entry, hours=hours, logged=Decimal(logged))
         return RecordResult(record.id, "reused", decision.reason, target=TARGET)
     if decision.action == "needs_review":
         status = _needs_review(record, decision.reason)
