@@ -1,13 +1,16 @@
 """Business rules that must hold in code, not only in documentation.
 
 Rules:
-- Management assigns tasks in OpenProject. The bot never creates or deletes a work package, and never edits
-  anything except a work package's status, its dates, its progress fields (Work, Remaining work, % Complete, and
-  the Description of a completed, closed or rejected task) and, when an employee gives their own task to someone
-  OpenProject allows (approved by the TL, off unless DTB_REASSIGN_ENABLED), its assignee.
+- Management assigns tasks in OpenProject. The bot never deletes a work package, and never edits anything except a
+  work package's status, its dates, its progress fields (Work, Remaining work, % Complete, and the Description of a
+  completed, closed or rejected task) and, when an employee gives their own task to someone OpenProject allows
+  (approved by the TL, off unless DTB_REASSIGN_ENABLED), its assignee.
+- The bot creates a work package only when an employee adds a task for work they did that was not assigned to them
+  (approved by the TL, off unless DTB_CREATE_TASKS_ENABLED). It is always assigned to that employee, in a project
+  they belong to, and OpenProject must accept it in a validation-only check first.
 - The bot creates time entries. It never edits or deletes them.
-- The only OpenProject writes are: POST a time entry, and PATCH a work package (status, dates, progress or
-  assignee).
+- The only OpenProject writes are: POST a time entry, POST a new work package, and PATCH a work package (status,
+  dates, progress or assignee).
 """
 
 import inspect
@@ -21,6 +24,7 @@ SRC = Path(__file__).resolve().parent.parent / "src" / "daily_task_bot"
 OP_SOURCE = (SRC / "clients" / "openproject.py").read_text(encoding="utf-8")
 PERMITTED_WRITES = {
     ("POST", "/api/v3/time_entries"),
+    ("POST", "/api/v3/projects/{project_id}/work_packages"),
     ("PATCH", "/api/v3/work_packages/{work_package_id}"),
 }
 
@@ -53,14 +57,15 @@ def test_patch_is_used_only_by_the_status_update_in_the_openproject_client():
     assert text_of_method("update_work_package_assignee").count('"PATCH"') == 1
 
 
-def test_only_four_work_package_mutation_methods_exist_status_dates_progress_and_assignee():
+def test_only_five_work_package_mutation_methods_exist_create_status_dates_progress_and_assignee():
     mutators = [
         name for name, _ in inspect.getmembers(OpenProjectClient, inspect.isfunction)
         if re.search(r"(create|update|assign|reassign|delete|move|patch|edit)", name, re.IGNORECASE)
         and "work_package" in name.lower()
     ]
-    assert sorted(mutators) == ["update_work_package_assignee", "update_work_package_dates",
-                                "update_work_package_progress", "update_work_package_status"], mutators
+    assert sorted(mutators) == ["create_work_package", "update_work_package_assignee",
+                                "update_work_package_dates", "update_work_package_progress",
+                                "update_work_package_status"], mutators
 
 
 def test_the_progress_patch_body_is_limited_to_the_progress_fields():
@@ -86,6 +91,29 @@ def test_the_assignee_list_is_read_only():
     assert "_send(" not in body and "_post_json(" not in body and "self._get(" in body
 
 
+def test_the_create_body_is_limited_to_the_title_description_dates_type_and_assignee():
+    body = text_of_method("create_work_package")
+    keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
+    assert keys <= {"subject", "startDate", "dueDate", "description", "raw", "_links", "type", "assignee",
+                    "href"}, keys
+    assert body.count('"POST"') == 1 and "WritesDisabledError" in body
+
+
+def test_the_create_call_is_made_only_by_the_add_a_task_flow_after_a_validation_check():
+    callers = [p.name for p in SRC.rglob("*.py") if p.name != "openproject.py"
+               and ".create_work_package(" in p.read_text(encoding="utf-8")]
+    assert callers == ["chat_events.py"], callers
+    flow = (SRC / "services" / "chat_events.py").read_text(encoding="utf-8")
+    assert flow.count(".create_work_package(") == 1
+    assert flow.index(".validate_new_work_package(") < flow.index(".create_work_package(")
+
+
+def test_the_project_type_and_membership_lookups_are_read_only():
+    for name in ("get_project_types", "list_user_project_ids"):
+        body = text_of_method(name)
+        assert "_send(" not in body and "_post_json(" not in body and "self._get(" in body, name
+
+
 def test_the_status_patch_body_is_limited_to_the_status():
     body = text_of_method("update_work_package_status")
     keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
@@ -109,10 +137,14 @@ def text_of_method(name: str) -> str:
     return OP_SOURCE[start:nxt if nxt != -1 else None]
 
 
-def test_the_form_validation_post_is_used_only_for_the_allowed_status_lookup():
-    """The form POST persists nothing. It must only be used to read allowed statuses."""
+def test_the_form_validation_post_is_used_only_for_the_allowed_status_and_new_task_checks():
+    """The form POST persists nothing. It must only be used to read allowed statuses and to check a new task."""
     text = OP_SOURCE
-    assert text.count("_post_json(") == 2  # one definition, one call
-    call_site = text.index("await self._post_json(")
-    owner = text.rfind("    async def ", 0, call_site)
-    assert "async def get_allowed_status_ids(" in text[owner:owner + 60]
+    assert text.count("_post_json(") == 3  # one definition, two calls
+    owners = set()
+    for match in re.finditer(r"await self\._post_json\(", text):
+        owner = text.rfind("    async def ", 0, match.start())
+        owners.add(re.match(r"    async def (\w+)\(", text[owner:]).group(1))
+    assert owners == {"get_allowed_status_ids", "validate_new_work_package"}, owners
+    assert "/work_packages/form" in text_of_method("validate_new_work_package")
+    assert "/form" in text_of_method("get_allowed_status_ids")

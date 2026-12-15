@@ -377,6 +377,73 @@ class OpenProjectClient:
         }
         await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
 
+    async def create_work_package(self, project_id: int, *, subject: str, type_id: int, assignee_id: int,
+                                  start_date: date, due_date: date, description: str | None = None) -> int:
+        """POST one new work package in a project and return its ID. This is the only way the bot creates work.
+
+        The body carries only the title, the description, the two dates, the type and the assignee. Check it
+        first with validate_new_work_package: OpenProject refuses (422) a person who may not be assigned here.
+        """
+        if not self._writes_enabled:
+            raise WritesDisabledError("writes are disabled for this client; no request was sent")
+        body: dict[str, Any] = {
+            "subject": subject,
+            "startDate": start_date.isoformat(),
+            "dueDate": due_date.isoformat(),
+            "_links": {"type": {"href": f"/api/v3/types/{type_id}"},
+                       "assignee": {"href": f"/api/v3/users/{assignee_id}"}},
+        }
+        if description:
+            body["description"] = {"raw": description}
+        response = await self._send("POST", f"/api/v3/projects/{project_id}/work_packages", json=body)
+        created_id = response.json().get("id")
+        if not isinstance(created_id, int):
+            raise OpenProjectError("OpenProject created a task but did not return its ID")
+        return created_id
+
+    async def validate_new_work_package(self, project_id: int, *, subject: str, type_id: int, assignee_id: int,
+                                        start_date: date, due_date: date,
+                                        description: str | None = None) -> dict[str, str]:
+        """Ask OpenProject whether this task would be accepted. Validation only: nothing is saved.
+
+        Returns {field: message} for each problem, empty when the task would be accepted.
+        """
+        body: dict[str, Any] = {
+            "subject": subject,
+            "startDate": start_date.isoformat(),
+            "dueDate": due_date.isoformat(),
+            "_links": {"type": {"href": f"/api/v3/types/{type_id}"},
+                       "assignee": {"href": f"/api/v3/users/{assignee_id}"}},
+        }
+        if description:
+            body["description"] = {"raw": description}
+        data = await self._post_json(f"/api/v3/projects/{project_id}/work_packages/form", body)
+        errors = data.get("_embedded", {}).get("validationErrors") or {}
+        return {str(field): str((detail or {}).get("message") or "not accepted") for field, detail in errors.items()}
+
+    async def get_project_types(self, project_id: int) -> list[tuple[int, str]]:
+        """(ID, name) of the work package types a project allows. Read only."""
+        data = await self._get(f"/api/v3/projects/{project_id}/types")
+        return [(t["id"], str(t.get("name") or "")) for t in data.get("_embedded", {}).get("elements", [])
+                if isinstance(t.get("id"), int)]
+
+    async def list_user_project_ids(self, user_id: int) -> set[int]:
+        """IDs of the projects this user is a member of (as a user, not through a group). Read only."""
+        flt = json.dumps([{"principal": {"operator": "=", "values": [str(user_id)]}}])
+        found: set[int] = set()
+        page = 1
+        while True:
+            data = await self._get("/api/v3/memberships",
+                                   params={"pageSize": PAGE_SIZE, "offset": page, "filters": flt})
+            elements = data.get("_embedded", {}).get("elements", [])
+            for element in elements:
+                record = _membership_from_element(element)
+                if record is not None and record.user_id == user_id:
+                    found.add(record.project_id)
+            if not elements or page * PAGE_SIZE >= data.get("total", 0):
+                return found
+            page += 1
+
     async def get_available_assignees(self, work_package_id: int) -> list[tuple[int, str]]:
         """(user ID, name) of the people OpenProject allows as assignee of this work package: members of its
         project who can be assigned. Read only. Users only, so groups and placeholder users are left out."""

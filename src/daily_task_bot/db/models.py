@@ -155,6 +155,22 @@ class TaskReassignment(Base):
     reassigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class TaskCreation(Base):
+    """One row for every task an employee added from Chat. OpenProject shows the bot's account as the author,
+    so this records who really asked, and it is what stops the same task being added twice in a day."""
+
+    __tablename__ = "task_creations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"), index=True)
+    work_package_id: Mapped[int] = mapped_column(Integer, index=True)
+    project_id: Mapped[int] = mapped_column(Integer)
+    project_name: Mapped[str] = mapped_column(String(200))
+    task_type: Mapped[str] = mapped_column(String(60))
+    subject: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class DsrSubmission(TimestampMixin, Base):
     """A versioned daily status report for one employee and one date."""
 

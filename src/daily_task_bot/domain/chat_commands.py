@@ -23,6 +23,7 @@ HELP_TEXT = (
     "DSR - open today's status form\n"
     "REASSIGN [task] - give a task to someone else\n"
     "DUE [task] - change a task's start and end date\n"
+    "NEWTASK - add a task for work that was not assigned to you\n"
     "PREVIEW - show where today's saved entries would be routed\n"
     "HELP - show this list"
 )
@@ -65,6 +66,9 @@ def parse_command(text: str) -> Command:
         if number is None:
             return Command("ERROR", error="Use the task ID (for example 2232) or its number from TASKS.")
         return Command("UPDATE_FORM", {"task": number})
+
+    if word in ("NEWTASK", "ADDTASK"):  # words after it pre-fill the title: NEWTASK BRD discussion for L&T
+        return Command("NEWTASK", {"title": " ".join(parts[1:])})
 
     if word in ("REASSIGN", "DUE", "DATE", "DATES"):
         name = "REASSIGN" if word == "REASSIGN" else "DUE"

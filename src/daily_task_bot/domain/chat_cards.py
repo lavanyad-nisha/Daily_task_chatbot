@@ -582,7 +582,8 @@ def build_task_form_card(
 PAGE_FUNCTION = "dsr_page"  # every button on a task card; the "do" parameter says what it does
 PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN = "save", "next", "back", "finish", "open"
 PAGE_REASSIGN = "reassign"
-PAGE_ACTIONS = frozenset({PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN, PAGE_REASSIGN})
+PAGE_NEWTASK = "newtask"  # the Add a task button: opens the Add a task card in place of the DSR card
+PAGE_ACTIONS = frozenset({PAGE_SAVE, PAGE_NEXT, PAGE_BACK, PAGE_FINISH, PAGE_OPEN, PAGE_REASSIGN, PAGE_NEWTASK})
 MAX_ASSIGNEES = 99  # Chat shows at most 100 items in a dropdown, and one is the "Choose a person" line
 COLOR_OK = "#2F855A"  # muted green
 MAX_SUMMARY_TASKS = 10  # tasks named on the finish card
@@ -661,7 +662,7 @@ def build_task_page_card(
     *, employee_name: str, dsr_date: date, task: CardTask, position: int, total: int, saved_count: int,
     status_choices: list[StatusChoice], saved: dict[str, str | None] | None = None, is_saved: bool = False,
     openproject_url: str | None = None, note: str | None = None, note_ok: bool = True,
-    assignees: list[tuple[int, str]] | None = None,
+    assignees: list[tuple[int, str]] | None = None, can_add_task: bool = False,
 ) -> dict[str, Any]:
     """One task of today's DSR on its own card. Save stores this task at once; Back and Next move between
     tasks and store whatever was typed first. Returns the message body."""
@@ -708,13 +709,15 @@ def build_task_page_card(
         "header": {"title": "Daily status report", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": [{"widgets": widgets}, dates_section(task),
                      *([reassign_section(task, dsr_date, assignees)] if assignees else []),
+                     *([{"widgets": [{"buttonList": {"buttons": [
+                         _page_button("+ Add a task", dsr_date, wp, PAGE_NEWTASK)]}}]}] if can_add_task else []),
                      {"widgets": [{"buttonList": {"buttons": buttons}}]}],
     }}]}
 
 
 def build_dsr_summary_card(
     *, employee_name: str, dsr_date: date, total: int, saved_count: int, missing: list[CardTask],
-    last_task_id: int | None, note: str | None = None,
+    last_task_id: int | None, note: str | None = None, can_add_task: bool = False,
 ) -> dict[str, Any]:
     """The last card: how many tasks are saved and which are not filled in yet, with a way back."""
     if total == 0:
@@ -736,12 +739,68 @@ def build_dsr_summary_card(
                                     PAGE_OPEN, filled=True))
     if last_task_id is not None:
         buttons.append(_page_button("Back", dsr_date, last_task_id, PAGE_OPEN))
+    if can_add_task:
+        buttons.append(_page_button("+ Add a task", dsr_date, last_task_id or 0, PAGE_NEWTASK))
     sections: list[dict[str, Any]] = [{"widgets": widgets}]
     if buttons:
         sections.append({"widgets": [{"buttonList": {"buttons": buttons}}]})
     return {"cardsV2": [{"cardId": "dsr-summary", "card": {
         "header": {"title": "Daily status report", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": sections,
+    }}]}
+
+
+# ---- the Add a task card (NEWTASK, and the + Add a task button on the DSR card) --------------------------------
+
+NEWTASK_FUNCTION = "new_task"  # Create and Cancel on the Add a task card
+NEWTASK_TYPES = ("Task", "Bug", "User story")  # the types an employee may pick
+MAX_NEWTASK_PROJECTS = 99  # Chat shows at most 100 items in a dropdown, and one is the "Choose a project" line
+NT_PROJECT, NT_TYPE, NT_TITLE, NT_DESC, NT_HOURS, NT_WORK = (
+    "nt_project", "nt_type", "nt_title", "nt_desc", "nt_hours", "nt_work")
+
+
+def new_task_inputs(form_inputs: dict[str, Any]) -> dict[str, str]:
+    """What was typed or picked on the Add a task card, as plain text (empty when left blank)."""
+    return {key: _value(form_inputs, name) for key, name in (
+        ("project", NT_PROJECT), ("type", NT_TYPE), ("title", NT_TITLE), ("description", NT_DESC),
+        ("hours", NT_HOURS), ("work", NT_WORK))}
+
+
+def build_new_task_card(*, employee_name: str, projects: list[tuple[int, str]], dsr_date: date,
+                        from_dsr: bool, typed: dict[str, str] | None = None, note: str | None = None,
+                        note_ok: bool = False) -> dict[str, Any]:
+    """Add a task: pick a project (only ones the person belongs to) and a type, give a title, and optionally log
+    today's hours in the same step. Create saves it in OpenProject; Cancel closes the card (or goes back to the
+    DSR when it was opened from there). `typed` keeps the boxes filled after a refusal."""
+    typed = typed or {}
+    projects = projects[:MAX_NEWTASK_PROJECTS]
+    picked_project = typed.get("project", "")
+    project_items = [{"text": "Choose a project", "value": "", "selected": not picked_project}] + [
+        {"text": label, "value": str(pid), "selected": str(pid) == picked_project} for pid, label in projects]
+    picked_type = typed.get("type") or NEWTASK_TYPES[0]
+    type_items = [{"text": name, "value": name, "selected": name == picked_type} for name in NEWTASK_TYPES]
+    parameters = [{"key": "dsr_date", "value": dsr_date.isoformat()}, {"key": "from_dsr", "value": "1" if from_dsr else "0"}]
+
+    def button(text: str, action: str, filled: bool = False) -> dict[str, Any]:
+        item: dict[str, Any] = {"text": text, "onClick": {"action": {
+            "function": NEWTASK_FUNCTION, "parameters": [*parameters, {"key": "do", "value": action}]}}}
+        if filled:
+            item["type"] = "FILLED"
+        return item
+
+    widgets: list[dict[str, Any]] = [*_note_widget(note, note_ok),
+        _styled_text("The task is assigned to you and starts and is due today. Fill Hours and Work done to log "
+                     "today's time on it in the same step.", COLOR_NOTE),
+        {"selectionInput": {"name": NT_PROJECT, "label": "Project", "type": "DROPDOWN", "items": project_items}},
+        {"selectionInput": {"name": NT_TYPE, "label": "Type", "type": "DROPDOWN", "items": type_items}},
+        {"textInput": _text_input(NT_TITLE, "Task title", "SINGLE_LINE", typed.get("title"))},
+        {"textInput": _text_input(NT_DESC, "Description (optional)", "MULTIPLE_LINE", typed.get("description"))},
+        {"textInput": _text_input(NT_HOURS, "Hours worked today (optional)", "SINGLE_LINE", typed.get("hours"))},
+        {"textInput": _text_input(NT_WORK, "Work done (needed with hours)", "MULTIPLE_LINE", typed.get("work"))},
+        {"buttonList": {"buttons": [button("Create task", "create", filled=True), button("Cancel", "cancel")]}}]
+    return {"cardsV2": [{"cardId": "new-task", "card": {
+        "header": {"title": "Add a task", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
+        "sections": [{"widgets": widgets}],
     }}]}
 
 

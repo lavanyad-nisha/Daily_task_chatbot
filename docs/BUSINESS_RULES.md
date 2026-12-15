@@ -2,10 +2,11 @@
 
 ## Rule
 
-Management assigns tasks in OpenProject. The bot never creates or deletes work packages, and never changes
+Management assigns tasks in OpenProject. The bot never deletes work packages, and never changes
 anything on a work package except its status, its start and due dates, its progress fields (below) and, when an
 employee gives their own task to someone else (below, approved by the TL, off until `DTB_REASSIGN_ENABLED`), its
-assignee.
+assignee. The one thing it creates is a task an employee adds for work that was not assigned to them (below,
+approved by the TL, off until `DTB_CREATE_TASKS_ENABLED`), always assigned to that employee.
 The bot uses AI in two places, both with Claude Haiku 5.5 (`claude-haiku-5-5`), approved by the TL:
 summarising an employee's DSR text for the project Chat space (below), and reading free-text task
 updates in private chats (see "Free-text task updates"). Only the work-description text is
@@ -218,6 +219,41 @@ writes and `DTB_DSR_FORM_STYLE=pages`; the old long form has no Reassign row.
   `b8e3f1a6c2d7`. A failure to write the record is logged and does not undo or hide the reassignment.
 - There is no undo. The new assignee, or a manager, can give the task back.
 
+## Adding a task from Chat
+
+For unplanned work that nobody assigned (for example a BRD discussion) an employee can add the task themselves, so it
+shows on their list and in their DSR. It widens the write rule to creating a work package, so it needs the TL's
+approval and is **off until `DTB_CREATE_TASKS_ENABLED=true`** (default false). It also needs live writes
+(`DTB_ALLOW_EXTERNAL_WRITES=true`, `DTB_DRY_RUN=false`). Needs the migration `c9f4a2b7d1e8`.
+
+- **`NEWTASK`** (also `ADDTASK`; words after it fill the title) opens a small card, private chat only. The DSR
+  card (page style) also has a **+ Add a task** button, which opens the same card in place; with no assigned tasks
+  the DSR opens the summary card, which carries the button. **Cancel** closes the card, or goes back to the DSR
+  when it was opened from there.
+- **The card:** Project (dropdown), Type (Task, Bug or User story; Task is the default), Task title, Description
+  (optional), and optional **Hours worked today** and **Work done**. Create task saves it.
+- **Projects offered:** only the projects the employee is a member of in OpenProject (read from
+  `GET /api/v3/memberships` filtered to that user), shown as "name (parent)". Nothing can be created in any other
+  project: membership is read again when Create is pressed. A project that does not use the chosen type is refused.
+  The bot never creates projects, so work for a project that does not exist yet (for example "L&T phase 2") needs
+  that project made in OpenProject, with the employees added, by someone with permission.
+- **What is created:** the title, the type, the description (plus "Added from Chat by <name>."), the employee as
+  assignee, and start and due date both today. Nothing else is sent. The status is OpenProject's default for the type.
+- **Checks when Create is pressed** (nothing is trusted from the card but what was typed): the feature and live
+  writes are on; a project and an allowed type were picked; the title is not blank and at most 255 characters; the
+  hours, if given, are above 0 and at most 24 and come with Work done (and Work done comes with hours); the same
+  title in the same project was not already added by the employee today; OpenProject accepts the task in a
+  validation-only check (`POST .../work_packages/form`, which saves nothing). Only then is it created. If
+  OpenProject says the employee cannot be assigned in that project, the message says to ask the project manager.
+- **There is no daily limit** (TL/user decision).
+- **Hours** typed on the card are saved to today's DSR on the new task the usual way, so they follow the normal
+  save and send rules. If the hours cannot be saved the task is still added and the reply says so.
+- **After it works** the card is replaced in place by the new task's own DSR card with "✓ Added #N ...". A refusal
+  keeps the card, filled in, with the reason above it.
+- **Record:** OpenProject shows the bot's account as the author, so each task is also stored in `task_creations`
+  (who, task, project, type, title, when); it is also what blocks the same-day duplicate. A failure to write the
+  record is logged and does not hide the task. There is no undo from Chat; a manager can delete the task.
+
 ## Due dates
 
 The employee can change a task's start and end (due) date, or set them on a task that has none, from Chat.
@@ -245,11 +281,12 @@ Needs the TL's approval: it widens the write rule from status and progress field
 
 ## Not allowed (enforced in code)
 
-- Creating or deleting work packages.
+- Deleting work packages, or creating one except through "Adding a task from Chat": only for the employee
+  themselves, only in a project they belong to, only after OpenProject accepts it in a validation-only check.
 - Assigning a task that is not the employee's own, or to someone OpenProject does not allow for it.
 - Changing any work-package field other than status, dates, the progress fields and (own task only) the assignee.
 - Editing or deleting time entries.
-- Any OpenProject write other than the five listed above.
+- Any OpenProject write other than the ones listed in "Rule" above (time entries, status, dates, progress fields, assignee, a new task).
 - External writes while `DTB_ALLOW_EXTERNAL_WRITES=false`.
 
 ## Routing and preview (Phase B and C)
