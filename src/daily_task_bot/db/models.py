@@ -260,7 +260,7 @@ class ExternalSyncRecord(TimestampMixin, Base):
 
     __tablename__ = "external_sync_records"
     __table_args__ = (
-        UniqueConstraint("dsr_entry_id", "target", name="uq_external_sync_entry_target"),
+        UniqueConstraint("dsr_entry_id", "target", "revision", name="uq_external_sync_entry_target_revision"),
         UniqueConstraint("idempotency_key", name="uq_external_sync_idempotency_key"),
         CheckConstraint(_sql_in("target", SYNC_TARGETS), name="target_valid"),
         CheckConstraint(_sql_in("status", SYNC_STATUSES), name="status_valid"),
@@ -283,6 +283,11 @@ class ExternalSyncRecord(TimestampMixin, Base):
     )
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
     target: Mapped[str] = mapped_column(String(30))
+    # 0 for the original record. A time entry already in OpenProject cannot be edited, so when the employee
+    # reports more hours later, the extra hours go out as a further record (revision 1, 2, ...).
+    revision: Mapped[int] = mapped_column(Integer, server_default="0")
+    # Hours this time record posts. Empty on records made before revisions existed: the entry's hours then.
+    hours: Mapped[Decimal | None] = mapped_column(Numeric(4, 2))
     idempotency_key: Mapped[str] = mapped_column(String(200))
     # SHA-256 of the payload last sent. A retry with a different hash is an update, not a new create.
     payload_hash: Mapped[str] = mapped_column(String(64))

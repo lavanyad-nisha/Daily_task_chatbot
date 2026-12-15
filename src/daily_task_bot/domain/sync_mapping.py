@@ -37,9 +37,12 @@ def hours_to_iso_duration(hours: Decimal) -> str:
     return f"PT{total_minutes // 60}H{total_minutes % 60}M"
 
 
-def openproject_time_idempotency_key(dsr_entry_id: int) -> str:
-    """Stable per DSR entry. It does not change when the DSR is corrected."""
-    return f"dtb:dsr-entry:{dsr_entry_id}:openproject_time"
+def openproject_time_idempotency_key(dsr_entry_id: int, revision: int = 0) -> str:
+    """Stable per DSR entry. It does not change when the DSR is corrected.
+
+    Revision 0 is the original time entry. Later revisions are extra hours added after it was sent."""
+    base = f"dtb:dsr-entry:{dsr_entry_id}:openproject_time"
+    return base if revision == 0 else f"{base}:r{revision}"
 
 
 def openproject_time_entry_payload(
@@ -51,6 +54,7 @@ def openproject_time_entry_payload(
     description: str,
     activity_id: int | None = None,
     user_id: int | None = None,
+    revision: int = 0,
 ) -> dict[str, Any]:
     """Build the POST body for an OpenProject time entry. Pure; nothing is sent.
 
@@ -67,7 +71,7 @@ def openproject_time_entry_payload(
     if len(text) > MAX_DESCRIPTION_LENGTH:
         raise ValueError(f"description exceeds {MAX_DESCRIPTION_LENGTH} characters")
 
-    key = openproject_time_idempotency_key(dsr_entry_id)
+    key = openproject_time_idempotency_key(dsr_entry_id, revision)
     links: dict[str, Any] = {"entity": {"href": f"/api/v3/work_packages/{work_package_id}"}}
     if activity_id is not None:
         links["activity"] = {"href": f"/api/v3/time_entries/activities/{activity_id}"}

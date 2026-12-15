@@ -128,14 +128,37 @@ worked. A value that is not a time is refused with an example. Code: `domain/dur
    the employee rejects the whole submission. Nothing is saved.
 5. Today's DSR is one record per employee per day. Updates (`UPDATE`, `STATUS`, free text) and the DSR form all
    save into it. The form opens with today's saved updates already filled in. Submitting the form adds or changes
-   the rows it contains; rows it leaves blank are kept. A row already sent to OpenProject or Jibble is reported,
-   not changed.
+   the rows it contains; rows it leaves blank are kept. A row already sent to OpenProject can be changed again
+   (see "Updating a task after it was sent").
    `UPDATE [task]` with only the task opens a form for that one task (hours, work done, remaining work,
    status), pre-filled with today's saved values. Save goes through the same path as the DSR form.
    `UPDATE` and `STATUS` accept the OpenProject ID (for example 2232) or the task's number in TASKS; an ID on
    the list wins. After a submit, the reply names the listed tasks that still have nothing saved for today.
 6. Confirmed entries are queued for OpenProject time-entry sync, only for DSRs on or after the
    go-live date. Sync re-checks open and assigned status before each write.
+
+## Updating a task after it was sent
+
+An employee can update a task again after its time entry has reached OpenProject (a later `UPDATE`, `STATUS`, the
+DSR card or the Chat form). It is saved, never refused for having been sent. The bot still never edits or deletes
+an OpenProject time entry, so what goes out is:
+
+- **More hours than OpenProject holds:** the difference goes out as one further time entry (same task, same day,
+  the employee as user, a marker of its own, for example `...:openproject_time:r1`). The hours typed are the day's
+  total for the task, as always: 2 h sent, then 5 h typed, adds a 3 h time entry. The reply says how many hours
+  more will be added. A second correction before it goes out changes that waiting entry; going back to the hours
+  OpenProject already has drops it.
+- **Fewer hours than OpenProject holds:** refused with the reason ("OpenProject already has 2 h logged ... the bot
+  cannot lower logged time"). The employee can enter the same or more, or ask a manager to change the time entry
+  in OpenProject. Nothing else typed in that update is saved either.
+- **A new status:** sent again (the status record is reopened). **A new remaining-hours value, or more hours:** the
+  progress fields are worked out and sent again, from OpenProject's new total of spent time.
+- **Same hours, new work text:** saved on the DSR (it is what the evening project post uses); no time entry is
+  sent, because OpenProject's time entry comment is not edited. A project post already made is not repeated.
+- **Being sent right now:** the update waits: "Try again in a minute."
+
+This adds no new kind of write: it is more of the approved time-entry POST. It needs the migration `d2b6e4a9c7f1`
+(a `revision` and `hours` column on `external_sync_records`).
 
 ## One task per card (DSR form, default)
 
