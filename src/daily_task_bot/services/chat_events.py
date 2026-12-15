@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
+from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
 from google.auth.transport import requests as google_requests
@@ -569,6 +570,11 @@ def _already_added_today(session: Session, settings: Settings, employee: Employe
     return any(" ".join(r.subject.split()).casefold() == wanted for r in rows)
 
 
+# One add-a-task at a time per person, so a double click on Create cannot make the task twice: the second click
+# waits, then finds the first one's record. The bot runs as one process, so a lock in memory is enough.
+_CREATE_LOCKS: "WeakValueDictionary[int, asyncio.Lock]" = WeakValueDictionary()
+
+
 async def _create_task(values: dict[str, str], session: Session, op_client: Any, settings: Settings,
                        employee: Employee, today: date, now: datetime | None) -> tuple[bool, str, int | None]:
     """Create the task described on the Add a task card, assigned to the employee, starting and due today.
@@ -672,7 +678,9 @@ async def _new_task_button(common: dict[str, Any], session: Session, op_client: 
     if action != "create":
         return _text("That action is not available.")
     values = new_task_inputs(common.get("formInputs") or {})
-    ok, note, new_id = await _create_task(values, session, op_client, settings, employee, today, now)
+    lock = _CREATE_LOCKS.setdefault(employee.id, asyncio.Lock())
+    async with lock:
+        ok, note, new_id = await _create_task(values, session, op_client, settings, employee, today, now)
     if not ok:
         card = await _new_task_card_for(op_client, settings, employee, today, from_dsr=from_dsr, typed=values,
                                         note=note)

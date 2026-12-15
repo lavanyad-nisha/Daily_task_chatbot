@@ -603,3 +603,40 @@ def test_a_person_not_linked_to_openproject_cannot_add_a_task(chat):
     reply = chat.send(_message("NEWTASK"))
     assert "not linked" in reply["text"] or "not linked" in _text(reply)
     assert chat.op.created == []
+
+
+@pytestmark_db
+def test_a_double_click_on_create_makes_one_task(engine):
+    """Two clicks handled at the same time, each with its own database session, as on the server."""
+    email = f"newtask-double-{datetime.now(TZ).timestamp()}@example.com"
+    with Session(engine) as s:
+        s.add(Employee(name="Lavanya", email=email, openproject_user_id=ME, chat_user_id=CHAT_USER, is_active=True))
+        s.commit()
+    op = FakeOpenProject()
+    real_create = op.create_work_package
+
+    async def slow_create(*args, **kw):
+        await asyncio.sleep(0.05)
+        return await real_create(*args, **kw)
+    op.create_work_package = slow_create
+
+    async def click():
+        with Session(engine) as s:
+            reply = await handle_chat_event(_create(), session=s, op_client=op, settings=_settings(), now=NOW)
+            s.commit()
+            return reply
+
+    async def both():
+        return await asyncio.gather(click(), click())
+    try:
+        replies = asyncio.run(both())
+        assert len(op.created) == 1
+        assert sum("you already added" in _text(r) for r in replies) == 1
+    finally:
+        with Session(engine) as s:
+            emp = s.scalar(select(Employee).where(Employee.email == email))
+            for row in s.scalars(select(TaskCreation).where(TaskCreation.employee_id == emp.id)):
+                s.delete(row)
+            s.flush()
+            s.delete(emp)
+            s.commit()
