@@ -54,6 +54,10 @@ class FakeChat:
         self.posts.append((space, text))
         return {"name": f"{space}/messages/x"}
 
+    async def post_card(self, space, body):  # the project post is a card; its fallback text is the plain post
+        self.cards = [*getattr(self, "cards", []), body]
+        return await self.post_message(space, body["fallbackText"])
+
 
 def _settings(**overrides):
     base = dict(_env_file=None, pilot_chat_user_ids=[CHAT_USER], allow_external_writes=True, dry_run=True,

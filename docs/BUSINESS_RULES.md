@@ -331,9 +331,15 @@ Needs the TL's approval: it widens the write rule from status and progress field
   or more spaces is `ambiguous`. Neither is guessed.
 - **Flagged entries are held for review.** They do not stop routed entries.
 - **`PREVIEW` shows the routing** of today's saved entries, grouped by space. It sends nothing.
-- **The post names each project once.** Within a space's post the lines are grouped under the project heading
-  (as above), and each line gives the task number and name: `- #3102 Setup the build: 2 h, <summary>`. The
-  `UPDATE [task]` form also shows the task's project.
+- **The post is a card, one per employee per space per day.** Header: "Daily update" with the employee's name and
+  the date. Then a one-line total ("3 tasks · 6.5 h reported", plus how many status updates were made in
+  OpenProject). Then one section per project, named once as its heading, with a block for each task: the task number
+  and name in bold with the hours, the summary of the work, and, in grey, a status change ("Status changed in
+  OpenProject from In progress to Tested"). Tasks are separated by a line. The same text is sent as plain
+  fallback text, which Chat shows in notifications. Work text is escaped, so it cannot change the layout. A post
+  too big for one card (over 90 widgets or 28,000 bytes) goes out as plain text instead, and so does one Chat
+  rejects with a 400 (it posts nothing then, so there is no duplicate). The `UPDATE [task]` form also shows the
+  task's project.
 - **Changes made in OpenProject count too.** When an employee changes a task's status directly in OpenProject
   (not through Chat), the evening post includes it: `#2232: status changed in OpenProject from On hold to
   Tested`, routed like any DSR entry. A task that is also in the DSR shows once, with the change in brackets
