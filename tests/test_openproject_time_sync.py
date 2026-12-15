@@ -196,6 +196,27 @@ def test_confirmed_entry_is_posted_once_and_marked_sent(factory):
     assert rec["status"] == "sent" and rec["ref"] == "901" and rec["locked_until"] is None
 
 
+def test_extra_hours_after_a_sent_time_entry_are_posted_as_a_second_entry_with_its_own_marker(factory):
+    sub_id, entry_id, emp_id = seed(factory, hours="2")
+    enqueue(factory, sub_id)
+    op = FakeOpenProject()
+    run(factory, op)
+    with factory() as s:  # the employee later reports 3.5 h in all: 1.5 h more
+        entry = s.get(DsrEntry, entry_id)
+        s.add(ExternalSyncRecord(
+            dsr_entry_id=entry_id, employee_id=emp_id, target="openproject_time", revision=1,
+            hours=Decimal("1.5"), idempotency_key=f"dtb:dsr-entry:{entry_id}:openproject_time:r1",
+            payload_hash="x", status="pending"))
+        entry.hours_spent = Decimal("3.5")
+        s.commit()
+    summary = run(factory, op)
+    assert summary.counts() == {"posted": 1}
+    assert [c["hours"] for c in op.creates] == ["PT2H0M", "PT1H30M"]
+    assert op.creates[1]["comment"]["raw"].endswith(f"[dtb:dsr-entry:{entry_id}:openproject_time:r1]")
+    assert run(factory, op).counts() == {}  # both are sent; nothing more goes out
+    assert len(op.creates) == 2
+
+
 def test_sent_record_is_never_posted_again(factory):
     sub_id, _, _ = seed(factory)
     enqueue(factory, sub_id)

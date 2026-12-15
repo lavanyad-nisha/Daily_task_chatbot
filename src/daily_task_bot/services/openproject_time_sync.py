@@ -122,15 +122,17 @@ class RunSummary:
 # ---- enqueue ------------------------------------------------------------------
 
 def build_entry_payload(entry: DsrEntry, submission: DsrSubmission, activity_id: int | None = None,
-                        user_id: int | None = None) -> dict:
+                        user_id: int | None = None, *, hours=None, revision: int = 0) -> dict:
+    """hours is what this record posts: the whole entry for revision 0, the extra hours for a later one."""
     return openproject_time_entry_payload(
         dsr_entry_id=entry.id,
         work_package_id=entry.work_package_id,
         spent_on=submission.dsr_date,
-        hours=entry.hours_spent,
+        hours=entry.hours_spent if hours is None else hours,
         description=entry.work_done,
         activity_id=activity_id,
         user_id=user_id,
+        revision=revision,
     )
 
 
@@ -379,10 +381,12 @@ async def _process_time(
         status = _needs_review(record, "no time-entry activity is configured")
         return RecordResult(record.id, status, "no time-entry activity is configured", target=TARGET)
 
-    record.payload_hash = payload_hash(build_entry_payload(entry, submission))
+    hours = record.hours if record.hours is not None else entry.hours_spent
+    record.payload_hash = payload_hash(build_entry_payload(entry, submission, hours=hours,
+                                                           revision=record.revision))
     # The employee's own OpenProject user, so the time is theirs and not the bot account's.
     payload = build_entry_payload(entry, submission, activity_id=time_activity_id,
-                                  user_id=employee.openproject_user_id)
+                                  user_id=employee.openproject_user_id, hours=hours, revision=record.revision)
 
     candidates = await client.find_time_entry_candidates(
         work_package_id=entry.work_package_id,
@@ -397,6 +401,7 @@ async def _process_time(
     )
     if decision.action == "reuse":
         _mark_sent(record, str(decision.time_entry_id), now)
+        record.hours = hours
         return RecordResult(record.id, "reused", decision.reason, target=TARGET)
     if decision.action == "needs_review":
         status = _needs_review(record, decision.reason)
@@ -405,6 +410,7 @@ async def _process_time(
         return RecordResult(record.id, "would_post", "dry run: no request sent", target=TARGET)
     new_id = await client.create_time_entry(payload)
     _mark_sent(record, str(new_id), now)
+    record.hours = hours
     return RecordResult(record.id, "posted", target=TARGET)
 
 
@@ -463,12 +469,12 @@ async def _process_progress(
     *, now: datetime, statuses, dry_run: bool, completed_status_ids: frozenset[int],
 ) -> RecordResult:
     entry = record.entry
-    time_record = session.scalar(select(ExternalSyncRecord).where(
-        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == TARGET))
-    if time_record is None or time_record.status in ("failed_permanent", "needs_review"):
+    time_records = list(session.scalars(select(ExternalSyncRecord).where(
+        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == TARGET)))
+    if not time_records or any(r.status in ("failed_permanent", "needs_review") for r in time_records):
         status = _needs_review(record, "the time entry was not sent, so the task's progress was not worked out")
         return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    if time_record.status != "sent":
+    if any(r.status != "sent" for r in time_records):
         # Wait for the time entry. Not a failure: no attempt is counted.
         record.status = "pending"
         record.next_attempt_at = now + PROGRESS_WAIT

@@ -12,8 +12,10 @@ Only these commands are accepted. Anything else gets the help text, so the bot n
 
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
+
+from daily_task_bot.domain.durations import HOURS_HINT, leading_duration
 
 HELP_TEXT = (
     "Commands:\n"
@@ -23,6 +25,7 @@ HELP_TEXT = (
     "DSR - open today's status form\n"
     "REASSIGN [task] - give a task to someone else\n"
     "DUE [task] - change a task's start and end date\n"
+    "NEWTASK - add a task for work that was not assigned to you\n"
     "PREVIEW - show where today's saved entries would be routed\n"
     "HELP - show this list"
 )
@@ -66,6 +69,9 @@ def parse_command(text: str) -> Command:
             return Command("ERROR", error="Use the task ID (for example 2232) or its number from TASKS.")
         return Command("UPDATE_FORM", {"task": number})
 
+    if word in ("NEWTASK", "ADDTASK"):  # words after it pre-fill the title: NEWTASK BRD discussion for L&T
+        return Command("NEWTASK", {"title": " ".join(parts[1:])})
+
     if word in ("REASSIGN", "DUE", "DATE", "DATES"):
         name = "REASSIGN" if word == "REASSIGN" else "DUE"
         number = _task_number(parts[1]) if len(parts) == 2 else None
@@ -78,12 +84,13 @@ def parse_command(text: str) -> Command:
         if len(parts) < 4:
             return Command("ERROR", error="Use: UPDATE [task] [hours] [work done]")
         task = _task_number(parts[1])
-        hours = _hours(parts[2])
-        work = " ".join(parts[3:]).strip()
+        found = leading_duration(parts[2:])  # 1.5, 1h 20m, 80 min, 1:20 ...
+        hours, used = found if found else (None, 1)
+        work = " ".join(parts[2 + used:]).strip()
         if task is None:
             return Command("ERROR", error="The task number must be a whole number from TASKS.")
-        if hours is None:
-            return Command("ERROR", error="Hours must be a number above 0 and at most 24.")
+        if hours is None or not Decimal("0") < hours <= Decimal("24"):
+            return Command("ERROR", error=f"Hours must be a time above 0 and at most 24 ({HOURS_HINT}).")
         if not work:
             return Command("ERROR", error="A work description is required.")
         return Command("UPDATE", {"task": task, "hours": hours, "work": work})
@@ -131,11 +138,3 @@ def _list_request(word: str, rest: list[str]) -> Command | None:
 def _task_number(value: str) -> int | None:
     digits = value[1:] if value.startswith("#") else value  # accept "#3102" as well as "3102"
     return int(digits) if digits.isdigit() and int(digits) >= 1 else None
-
-
-def _hours(value: str) -> Decimal | None:
-    try:
-        hours = Decimal(value)
-    except (InvalidOperation, ValueError):
-        return None
-    return hours if Decimal("0") < hours <= Decimal("24") else None

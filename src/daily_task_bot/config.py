@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     # the write. Needs DTB_DSR_FORM_STYLE=pages and live writes.
     reassign_enabled: bool = False
 
+    # Adding a task from Chat (NEWTASK, and an Add a task button on the DSR card): the bot creates a work package in
+    # OpenProject, assigned to the employee. Off until the TL approves the write. Needs live writes.
+    create_tasks_enabled: bool = False
+
     # The numbered project lists from LINK and ROUTE (no name) are sent so only the admin who asked sees them,
     # because the LINK list names every client. Turn off if Chat does not show private replies in your setup.
     private_project_lists: bool = True

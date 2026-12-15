@@ -155,6 +155,22 @@ class TaskReassignment(Base):
     reassigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class TaskCreation(Base):
+    """One row for every task an employee added from Chat. OpenProject shows the bot's account as the author,
+    so this records who really asked, and it is what stops the same task being added twice in a day."""
+
+    __tablename__ = "task_creations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"), index=True)
+    work_package_id: Mapped[int] = mapped_column(Integer, index=True)
+    project_id: Mapped[int] = mapped_column(Integer)
+    project_name: Mapped[str] = mapped_column(String(200))
+    task_type: Mapped[str] = mapped_column(String(60))
+    subject: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class DsrSubmission(TimestampMixin, Base):
     """A versioned daily status report for one employee and one date."""
 
@@ -244,7 +260,7 @@ class ExternalSyncRecord(TimestampMixin, Base):
 
     __tablename__ = "external_sync_records"
     __table_args__ = (
-        UniqueConstraint("dsr_entry_id", "target", name="uq_external_sync_entry_target"),
+        UniqueConstraint("dsr_entry_id", "target", "revision", name="uq_external_sync_entry_target_revision"),
         UniqueConstraint("idempotency_key", name="uq_external_sync_idempotency_key"),
         CheckConstraint(_sql_in("target", SYNC_TARGETS), name="target_valid"),
         CheckConstraint(_sql_in("status", SYNC_STATUSES), name="status_valid"),
@@ -267,6 +283,11 @@ class ExternalSyncRecord(TimestampMixin, Base):
     )
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="RESTRICT"))
     target: Mapped[str] = mapped_column(String(30))
+    # 0 for the original record. A time entry already in OpenProject cannot be edited, so when the employee
+    # reports more hours later, the extra hours go out as a further record (revision 1, 2, ...).
+    revision: Mapped[int] = mapped_column(Integer, server_default="0")
+    # Hours this time record posts. Empty on records made before revisions existed: the entry's hours then.
+    hours: Mapped[Decimal | None] = mapped_column(Numeric(4, 2))
     idempotency_key: Mapped[str] = mapped_column(String(200))
     # SHA-256 of the payload last sent. A retry with a different hash is an update, not a new create.
     payload_hash: Mapped[str] = mapped_column(String(64))

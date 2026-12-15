@@ -171,7 +171,7 @@ def test_form_submit_after_an_update_adds_the_other_rows_to_the_same_day(session
 
 
 @pytestmark_db
-def test_form_row_for_a_sent_task_is_reported_not_changed(session):
+def test_form_row_for_a_sent_task_is_saved_and_the_extra_hours_are_queued(session):
     _run(session, _message("UPDATE 1 2 done"))
     entry = _entries(session)[0]
     session.add(ExternalSyncRecord(dsr_entry_id=entry.id, employee_id=entry.submission.employee_id,
@@ -179,7 +179,21 @@ def test_form_row_for_a_sent_task_is_reported_not_changed(session):
                                    payload_hash="a" * 64, status="sent", sent_at=datetime.now(TZ)))
     session.flush()
     reply = _run(session, _submit({101: ("3", "changed", "", NO_CHANGE)}))
-    assert "Not saved: #101 was already sent" in reply["text"]
+    assert "Not saved" not in reply["text"] and "1 task(s) recorded" in reply["text"]
+    assert entry.hours_spent == Decimal(3) and entry.work_done == "changed"
+    extra = [r for r in session.scalars(select(ExternalSyncRecord).where(
+        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.revision > 0))]
+    assert [(r.hours, r.status) for r in extra] == [(Decimal(1), "pending")]  # 1 h more than OpenProject has
+
+
+@pytestmark_db
+def test_form_row_with_fewer_hours_than_openproject_has_is_reported_not_changed(session):
+    _run(session, _message("UPDATE 1 2 done"))
+    entry = _entries(session)[0]
+    session.add(_send(entry))
+    session.flush()
+    reply = _run(session, _submit({101: ("1", "changed", "", NO_CHANGE)}))
+    assert "Not saved: #101 OpenProject already has 2 h" in reply["text"]
     assert entry.hours_spent == Decimal(2)
 
 

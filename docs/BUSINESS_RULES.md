@@ -2,10 +2,11 @@
 
 ## Rule
 
-Management assigns tasks in OpenProject. The bot never creates or deletes work packages, and never changes
+Management assigns tasks in OpenProject. The bot never deletes work packages, and never changes
 anything on a work package except its status, its start and due dates, its progress fields (below) and, when an
 employee gives their own task to someone else (below, approved by the TL, off until `DTB_REASSIGN_ENABLED`), its
-assignee.
+assignee. The one thing it creates is a task an employee adds for work that was not assigned to them (below,
+approved by the TL, off until `DTB_CREATE_TASKS_ENABLED`), always assigned to that employee.
 The bot uses AI in two places, both with Claude Haiku 5.5 (`claude-haiku-5-5`), approved by the TL:
 summarising an employee's DSR text for the project Chat space (below), and reading free-text task
 updates in private chats (see "Free-text task updates"). Only the work-description text is
@@ -108,6 +109,15 @@ consequence is that hours can't be logged for it after that day.
 Needs: a per-employee "seen" record (new table) and a migration. Tests will cover closed, reassigned,
 and NEW-then-seen cases.
 
+## Typing hours as minutes
+
+Every box that takes hours (the DSR card, `UPDATE [task] [hours] [work]`, the Remaining hours box, the free-text
+form and the Add-a-task card) reads a time as well as a number. A bare number is hours, as before. Accepted:
+`1.5`, `1,5`, `1h 20m`, `1 h 20 mins`, `1hr20min`, `1 hour and 20 minutes`, `80 min`, `45m`, `1:20`. The value is
+stored in hours with two decimals (1h 20m is 1.33). The limits are unchanged: above 0 and at most 24 for hours
+worked. A value that is not a time is refused with an example. Code: `domain/durations.py`; tests:
+`tests/test_durations.py`.
+
 ## DSR submission flow (as built)
 
 1. Employee types `DSR`. The tasks from the visibility rule above are shown **one task per card**
@@ -118,14 +128,37 @@ and NEW-then-seen cases.
    the employee rejects the whole submission. Nothing is saved.
 5. Today's DSR is one record per employee per day. Updates (`UPDATE`, `STATUS`, free text) and the DSR form all
    save into it. The form opens with today's saved updates already filled in. Submitting the form adds or changes
-   the rows it contains; rows it leaves blank are kept. A row already sent to OpenProject or Jibble is reported,
-   not changed.
+   the rows it contains; rows it leaves blank are kept. A row already sent to OpenProject can be changed again
+   (see "Updating a task after it was sent").
    `UPDATE [task]` with only the task opens a form for that one task (hours, work done, remaining work,
    status), pre-filled with today's saved values. Save goes through the same path as the DSR form.
    `UPDATE` and `STATUS` accept the OpenProject ID (for example 2232) or the task's number in TASKS; an ID on
    the list wins. After a submit, the reply names the listed tasks that still have nothing saved for today.
 6. Confirmed entries are queued for OpenProject time-entry sync, only for DSRs on or after the
    go-live date. Sync re-checks open and assigned status before each write.
+
+## Updating a task after it was sent
+
+An employee can update a task again after its time entry has reached OpenProject (a later `UPDATE`, `STATUS`, the
+DSR card or the Chat form). It is saved, never refused for having been sent. The bot still never edits or deletes
+an OpenProject time entry, so what goes out is:
+
+- **More hours than OpenProject holds:** the difference goes out as one further time entry (same task, same day,
+  the employee as user, a marker of its own, for example `...:openproject_time:r1`). The hours typed are the day's
+  total for the task, as always: 2 h sent, then 5 h typed, adds a 3 h time entry. The reply says how many hours
+  more will be added. A second correction before it goes out changes that waiting entry; going back to the hours
+  OpenProject already has drops it.
+- **Fewer hours than OpenProject holds:** refused with the reason ("OpenProject already has 2 h logged ... the bot
+  cannot lower logged time"). The employee can enter the same or more, or ask a manager to change the time entry
+  in OpenProject. Nothing else typed in that update is saved either.
+- **A new status:** sent again (the status record is reopened). **A new remaining-hours value, or more hours:** the
+  progress fields are worked out and sent again, from OpenProject's new total of spent time.
+- **Same hours, new work text:** saved on the DSR (it is what the evening project post uses); no time entry is
+  sent, because OpenProject's time entry comment is not edited. A project post already made is not repeated.
+- **Being sent right now:** the update waits: "Try again in a minute."
+
+This adds no new kind of write: it is more of the approved time-entry POST. It needs the migration `d2b6e4a9c7f1`
+(a `revision` and `hours` column on `external_sync_records`).
 
 ## One task per card (DSR form, default)
 
@@ -218,6 +251,41 @@ writes and `DTB_DSR_FORM_STYLE=pages`; the old long form has no Reassign row.
   `b8e3f1a6c2d7`. A failure to write the record is logged and does not undo or hide the reassignment.
 - There is no undo. The new assignee, or a manager, can give the task back.
 
+## Adding a task from Chat
+
+For unplanned work that nobody assigned (for example a BRD discussion) an employee can add the task themselves, so it
+shows on their list and in their DSR. It widens the write rule to creating a work package, so it needs the TL's
+approval and is **off until `DTB_CREATE_TASKS_ENABLED=true`** (default false). It also needs live writes
+(`DTB_ALLOW_EXTERNAL_WRITES=true`, `DTB_DRY_RUN=false`). Needs the migration `c9f4a2b7d1e8`.
+
+- **`NEWTASK`** (also `ADDTASK`; words after it fill the title) opens a small card, private chat only. The DSR
+  card (page style) also has a **+ Add a task** button, which opens the same card in place; with no assigned tasks
+  the DSR opens the summary card, which carries the button. **Cancel** closes the card, or goes back to the DSR
+  when it was opened from there.
+- **The card:** Project (dropdown), Type (Task, Bug or User story; Task is the default), Task title, Description
+  (optional), and optional **Hours worked today** and **Work done**. Create task saves it.
+- **Projects offered:** only the projects the employee is a member of in OpenProject (read from
+  `GET /api/v3/memberships` filtered to that user), shown as "name (parent)". Nothing can be created in any other
+  project: membership is read again when Create is pressed. A project that does not use the chosen type is refused.
+  The bot never creates projects, so work for a project that does not exist yet (for example "L&T phase 2") needs
+  that project made in OpenProject, with the employees added, by someone with permission.
+- **What is created:** the title, the type, the description (plus "Added from Chat by <name>."), the employee as
+  assignee, and start and due date both today. Nothing else is sent. The status is OpenProject's default for the type.
+- **Checks when Create is pressed** (nothing is trusted from the card but what was typed): the feature and live
+  writes are on; a project and an allowed type were picked; the title is not blank and at most 255 characters; the
+  hours, if given, are above 0 and at most 24 and come with Work done (and Work done comes with hours); the same
+  title in the same project was not already added by the employee today; OpenProject accepts the task in a
+  validation-only check (`POST .../work_packages/form`, which saves nothing). Only then is it created. If
+  OpenProject says the employee cannot be assigned in that project, the message says to ask the project manager.
+- **There is no daily limit** (TL/user decision).
+- **Hours** typed on the card are saved to today's DSR on the new task the usual way, so they follow the normal
+  save and send rules. If the hours cannot be saved the task is still added and the reply says so.
+- **After it works** the card is replaced in place by the new task's own DSR card with "✓ Added #N ...". A refusal
+  keeps the card, filled in, with the reason above it.
+- **Record:** OpenProject shows the bot's account as the author, so each task is also stored in `task_creations`
+  (who, task, project, type, title, when); it is also what blocks the same-day duplicate. A failure to write the
+  record is logged and does not hide the task. There is no undo from Chat; a manager can delete the task.
+
 ## Due dates
 
 The employee can change a task's start and end (due) date, or set them on a task that has none, from Chat.
@@ -245,11 +313,12 @@ Needs the TL's approval: it widens the write rule from status and progress field
 
 ## Not allowed (enforced in code)
 
-- Creating or deleting work packages.
+- Deleting work packages, or creating one except through "Adding a task from Chat": only for the employee
+  themselves, only in a project they belong to, only after OpenProject accepts it in a validation-only check.
 - Assigning a task that is not the employee's own, or to someone OpenProject does not allow for it.
 - Changing any work-package field other than status, dates, the progress fields and (own task only) the assignee.
 - Editing or deleting time entries.
-- Any OpenProject write other than the five listed above.
+- Any OpenProject write other than the ones listed in "Rule" above (time entries, status, dates, progress fields, assignee, a new task).
 - External writes while `DTB_ALLOW_EXTERNAL_WRITES=false`.
 
 ## Routing and preview (Phase B and C)
@@ -262,9 +331,15 @@ Needs the TL's approval: it widens the write rule from status and progress field
   or more spaces is `ambiguous`. Neither is guessed.
 - **Flagged entries are held for review.** They do not stop routed entries.
 - **`PREVIEW` shows the routing** of today's saved entries, grouped by space. It sends nothing.
-- **The post names each project once.** Within a space's post the lines are grouped under the project heading
-  (as above), and each line gives the task number and name: `- #3102 Setup the build: 2 h, <summary>`. The
-  `UPDATE [task]` form also shows the task's project.
+- **The post is a card, one per employee per space per day.** Header: "Daily update" with the employee's name and
+  the date. Then a one-line total ("3 tasks · 6.5 h reported", plus how many status updates were made in
+  OpenProject). Then one section per project, named once as its heading, with a block for each task: the task number
+  and name in bold with the hours, the summary of the work, and, in grey, a status change ("Status changed in
+  OpenProject from In progress to Tested"). Tasks are separated by a line. The same text is sent as plain
+  fallback text, which Chat shows in notifications. Work text is escaped, so it cannot change the layout. A post
+  too big for one card (over 90 widgets or 28,000 bytes) goes out as plain text instead, and so does one Chat
+  rejects with a 400 (it posts nothing then, so there is no duplicate). The `UPDATE [task]` form also shows the
+  task's project.
 - **Changes made in OpenProject count too.** When an employee changes a task's status directly in OpenProject
   (not through Chat), the evening post includes it: `#2232: status changed in OpenProject from On hold to
   Tested`, routed like any DSR entry. A task that is also in the DSR shows once, with the change in brackets
