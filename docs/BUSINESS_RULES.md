@@ -109,6 +109,15 @@ consequence is that hours can't be logged for it after that day.
 Needs: a per-employee "seen" record (new table) and a migration. Tests will cover closed, reassigned,
 and NEW-then-seen cases.
 
+## Typing hours as minutes
+
+Every box that takes hours (the DSR card, `UPDATE [task] [hours] [work]`, the Remaining hours box, the free-text
+form and the Add-a-task card) reads a time as well as a number. A bare number is hours, as before. Accepted:
+`1.5`, `1,5`, `1h 20m`, `1 h 20 mins`, `1hr20min`, `1 hour and 20 minutes`, `80 min`, `45m`, `1:20`. The value is
+stored in hours with two decimals (1h 20m is 1.33). The limits are unchanged: above 0 and at most 24 for hours
+worked. A value that is not a time is refused with an example. Code: `domain/durations.py`; tests:
+`tests/test_durations.py`.
+
 ## DSR submission flow (as built)
 
 1. Employee types `DSR`. The tasks from the visibility rule above are shown **one task per card**

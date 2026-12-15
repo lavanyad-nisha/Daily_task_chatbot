@@ -14,8 +14,10 @@ Form input names encode the work package ID, so the submission can be mapped bac
 import html
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
+
+from daily_task_bot.domain.durations import HOURS_HINT, parse_hours
 
 SUBMIT_FUNCTION = "submit_dsr"
 SET_DATES_FUNCTION = "set_dates"
@@ -421,10 +423,9 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
         raw_hours = _value(form_inputs, hours_field(wp))
         if not raw_hours:
             continue
-        try:
-            hours = Decimal(raw_hours)
-        except (InvalidOperation, ValueError):
-            result.errors.append(f"hours for #{wp} must be a number")
+        hours = parse_hours(raw_hours)
+        if hours is None:
+            result.errors.append(f"hours for #{wp} must be a number or a time ({HOURS_HINT})")
             continue
         if hours == 0:
             continue
@@ -446,10 +447,7 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
         remaining_hours: Decimal | None = None
         raw_remaining = _value(form_inputs, remaining_hours_field(wp))
         if raw_remaining:
-            try:
-                remaining_hours = Decimal(raw_remaining)
-            except (InvalidOperation, ValueError):
-                remaining_hours = None
+            remaining_hours = parse_hours(raw_remaining)
             if remaining_hours is None or not remaining_hours.is_finite() or not Decimal(0) <= remaining_hours <= Decimal(9999):
                 result.errors.append(f"remaining hours for #{wp} must be a number from 0 to 9999")
                 continue
@@ -512,12 +510,9 @@ def parse_update_form(form_inputs: dict[str, Any], wp: int, allowed_status_ids: 
     result = ParsedUpdate()
     raw_hours = _value(form_inputs, hours_field(wp))
     if raw_hours:
-        try:
-            hours = Decimal(raw_hours)
-        except (InvalidOperation, ValueError):
-            hours = None
+        hours = parse_hours(raw_hours)
         if hours is None or not Decimal(0) < hours <= Decimal(24):
-            result.errors.append("hours must be a number above 0 and at most 24")
+            result.errors.append(f"hours must be a time above 0 and at most 24 ({HOURS_HINT})")
         else:
             result.hours = hours
     result.work_done = _value(form_inputs, work_field(wp)) or None

@@ -14,7 +14,7 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -79,6 +79,7 @@ from daily_task_bot.domain.chat_cards import (
     start_field,
 )
 from daily_task_bot.domain.chat_commands import HELP_TEXT, Command, parse_command
+from daily_task_bot.domain.durations import HOURS_HINT, parse_hours
 from daily_task_bot.domain.task_window import (
     DUE_SOON,
     NO_DUE,
@@ -547,11 +548,10 @@ def _new_task_hours(values: dict[str, str]) -> tuple[Decimal | None, str | None]
         return None, None
     if not raw:
         return None, "Enter the hours worked, or clear Work done."
-    try:
-        hours = Decimal(raw)
-    except (InvalidOperation, ValueError):
-        return None, "Hours worked must be a number."
-    if not hours.is_finite() or not Decimal(0) < hours <= Decimal(24):
+    hours = parse_hours(raw)
+    if hours is None:
+        return None, f"Hours worked must be a number or a time ({HOURS_HINT})."
+    if not Decimal(0) < hours <= Decimal(24):
         return None, "Hours worked must be above 0 and at most 24."
     if not work:
         return None, "Add what you did under Work done to log hours."
