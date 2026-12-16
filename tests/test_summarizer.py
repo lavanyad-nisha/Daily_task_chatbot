@@ -121,9 +121,9 @@ def test_posting_uses_the_summary_and_falls_back_to_the_original_text():
         summaries={101: "Login fix passed retest."},
     )
     text = plan.posts[0].text
-    assert "#101: 2 h, Login fix passed retest." in text
+    assert "Login fix passed retest." in text
     assert UPDATE not in text
-    assert "#102: 1 h, Short note" in text
+    assert "Short note" in text
 
 
 def test_short_update_is_also_summarised_by_the_ai_first():

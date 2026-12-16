@@ -23,6 +23,7 @@ class PreviewLine:
     status_note: str | None = None  # a DSR entry whose status was also changed in OpenProject
     task_title: str | None = None  # the task's name, shown in the project post
     project: str | None = None  # the project heading the line sits under in the project post
+    status: str | None = None  # the task's status as shown in the project post
 
 
 @dataclass

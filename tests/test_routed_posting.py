@@ -59,8 +59,8 @@ def test_one_message_per_space_listing_only_that_spaces_entries():
     plan = _plan([line(101, 10, "2", "Login UAT"), line(205, 7, "1.5", "Asset import")])
     assert [p.space_id for p in plan.posts] == ["spaces/GPLQA", "spaces/TEST"]
     gpl = plan.posts[0]
-    assert "from Lavanya D" in gpl.text and "#101: 2 h, Login UAT" in gpl.text
-    assert "#205" not in gpl.text
+    assert gpl.text.startswith("*DSR 25-11-2026* · Lavanya D") and "Login UAT" in gpl.text
+    assert "Asset import" not in gpl.text and "#101" not in gpl.text and " h" not in gpl.text
     assert gpl.work_package_ids == (101,)
 
 
@@ -108,33 +108,45 @@ def _texts(card):
     return [w["textParagraph"]["text"] for s in card["sections"] for w in s["widgets"] if "textParagraph" in w]
 
 
-def test_the_post_is_a_card_with_a_header_a_total_and_a_section_per_project():
+def _grey(text):
+    return f'<font color="#5F6368"><i>{text}</i></font>'
+
+
+def test_the_post_is_a_card_titled_dsr_with_a_section_per_project_and_no_hours_or_task_numbers():
     lines = [
-        PreviewLine(1, 5, Decimal("2.00"), "Built it.", task_title="Setup build", project="GPL > Phase 2"),
+        PreviewLine(1, 5, Decimal("2.00"), "Built it.", task_title="Setup build", project="GPL > Phase 2",
+                    status="In progress"),
         PreviewLine(2, 5, Decimal("1.50"), "Wrote docs.", task_title="Docs", project="GPL > Phase 2",
-                    status_note="status changed in OpenProject from In progress to Tested"),
-        PreviewLine(3, 6, Decimal("3"), "Fixed login.", task_title="Login bug", project="GPL"),
+                    status="Tested", status_note="status changed in OpenProject from In progress to Tested"),
+        PreviewLine(3, 6, Decimal("3"), "Fixed login.", task_title="Login bug", project="GPL", status="Developed"),
         PreviewLine(4, 6, Decimal(0), "status changed in OpenProject from New to In progress", external=True,
-                    task_title="Export", project="GPL"),
+                    task_title="Export", project="GPL", status="In progress"),
     ]
     plan = plan_routed_posts(employee_name="Asha", dsr_date=DAY, lines=lines, roles_by_project={}, routes=[],
                              project_spaces={5: "spaces/A", 6: "spaces/A"}, labels={"spaces/A": "A"})
     card = plan.posts[0].card
-    assert card["header"] == {"title": "Daily update", "subtitle": "Asha · Wed, 25 Nov 2026"}
-    assert [s.get("header") for s in card["sections"]] == [None, "GPL > Phase 2", "GPL"]
-    assert _texts(card)[0] == "<b>3 tasks</b> · <b>6.5 h</b> reported · 1 status update in OpenProject"
-    assert _texts(card)[1] == "<b>#1 Setup build</b> · 2 h<br>Built it."
-    assert _texts(card)[2] == ("<b>#2 Docs</b> · 1.5 h<br>Wrote docs.<br>"
-                               '<font color="#5F6368"><i>Status changed in OpenProject from In progress to Tested</i></font>')
-    assert _texts(card)[4] == ('<b>#4 Export</b><br><font color="#5F6368"><i>Status changed in OpenProject from '
-                               "New to In progress</i></font>")
-    assert [w for w in card["sections"][1]["widgets"] if "divider" in w] == [{"divider": {}}]  # between tasks
-    assert plan.posts[0].text.startswith("Daily update for 2026-11-25 from Asha:")  # the plain version stays
+    assert card["header"] == {"title": "DSR 25-11-2026", "subtitle": "Asha"}
+    assert [s.get("header") for s in card["sections"]] == ["GPL > Phase 2", "GPL"]
+    assert _texts(card)[0] == "<b>Setup build</b><br>Built it.<br>" + _grey("Status: In progress")
+    assert _texts(card)[1] == "<b>Docs</b><br>Wrote docs.<br>" + _grey("Status: Tested")
+    assert _texts(card)[3] == "<b>Export</b><br>" + _grey("Status: In progress")  # changed in OpenProject: no text
+    assert [w for w in card["sections"][0]["widgets"] if "divider" in w] == [{"divider": {}}]  # between tasks
+    shown = " ".join(_texts(card)).replace("#5F6368", "")  # the grey colour code, not a task number
+    assert "#" not in shown and " h" not in shown and "reported" not in shown
+
+
+def test_the_plain_text_version_has_the_same_content():
+    lines = [PreviewLine(1, 5, Decimal("2"), "Built it.", task_title="Setup build", project="GPL", status="Tested"),
+             PreviewLine(2, 5, Decimal("1"), "Wrote docs.", task_title="Docs", project="GPL", status="New")]
+    plan = plan_routed_posts(employee_name="Asha", dsr_date=date(2026, 12, 8), lines=lines, roles_by_project={},
+                             routes=[], project_spaces={5: "spaces/A"}, labels={"spaces/A": "A"})
+    assert plan.posts[0].text == ("*DSR 8-12-2026* · Asha\n\n*GPL*\nSetup build\nBuilt it.\nStatus: Tested\n\n"
+                                  "Docs\nWrote docs.\nStatus: New")
 
 
 def test_work_text_is_escaped_so_it_cannot_change_the_layout():
     plan = _plan([line(101, 10, "1", "Fixed <b>login</b> & the 5 < 6 check")])
-    assert "Fixed &lt;b&gt;login&lt;/b&gt; &amp; the 5 &lt; 6 check" in _texts(plan.posts[0].card)[1]
+    assert "Fixed &lt;b&gt;login&lt;/b&gt; &amp; the 5 &lt; 6 check" in _texts(plan.posts[0].card)[0]
 
 
 def test_a_card_is_posted_with_the_plain_text_as_fallback():
@@ -150,7 +162,7 @@ def test_a_card_is_posted_with_the_plain_text_as_fallback():
 def test_when_chat_rejects_the_card_the_plain_text_is_posted_instead():
     chat = FakeChat(reject_cards=True)
     outcomes = asyncio.run(send_plans(chat, _plan([line(101, 10)]).posts, allow_writes=True, dry_run=False))
-    assert outcomes[0]["action"] == "posted" and len(chat.posts) == 1 and "#101: 1 h, Work" in chat.posts[0][1]
+    assert outcomes[0]["action"] == "posted" and len(chat.posts) == 1 and "Work" in chat.posts[0][1] and "DSR 25-11-2026" in chat.posts[0][1]
 
 
 def test_a_failure_that_is_not_a_rejection_is_not_retried_as_text():

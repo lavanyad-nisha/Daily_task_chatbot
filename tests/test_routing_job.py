@@ -137,7 +137,8 @@ def test_live_post_is_sent_once_and_recorded(world):
     first = _run(world, _settings(dry_run=False), NOW_DUE, chat)
     assert first["posted"] == 1
     assert [s for s, _ in chat.posts] == [SPACE]
-    assert "#701: 2.00 h, Login UAT passed on staging." in chat.posts[0][1]
+    assert "Login UAT passed on staging." in chat.posts[0][1] and "DSR 25-11-2026" in chat.posts[0][1]
+    assert "#701" not in chat.posts[0][1] and " h" not in chat.posts[0][1]
     assert world["session"].scalar(select(func.count()).select_from(RoutedPost)) == 1
 
 
@@ -250,8 +251,8 @@ def test_status_change_made_in_openproject_is_posted_with_the_dsr(world):
     report = asyncio.run(run_routing_cycle(world["factory"], _settings(dry_run=False), op, chat,
                                            now=NOW_DUE, summarizer=None))
     assert report["posted"] == 1
-    assert "#702 Export: status changed in OpenProject from New to Tested" in chat.posts[0][1]
-    assert "#701: 2.00 h" in chat.posts[0][1]
+    assert "Export\nStatus: Tested" in chat.posts[0][1]
+    assert "Login UAT passed on staging." in chat.posts[0][1] and "#702" not in chat.posts[0][1]
 
 
 @pytestmark_db

@@ -4,9 +4,9 @@ Dry run is the default. A message is sent only when external writes are allowed 
 Each space gets one message per employee per day, listing only the entries routed to that space.
 Entries without a route are not posted; they are returned for review.
 
-The message is a card: a header (who, which day), a one-line total, then one section per project with a block
-for each task (number and name, hours, what was done, a status change). The plain text version of the same post
-is kept as the fallback text, which Chat shows in notifications and wherever a card cannot be shown.
+The message is a card titled "DSR 8-12-2026" (the employee's name under it), with one section per project. Each
+task is its title, what was done and its status: no hours and no task numbers. The plain text version of the same
+post is kept as the fallback text, which Chat shows in notifications and wherever a card cannot be shown.
 """
 
 import html
@@ -14,7 +14,6 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
 from typing import Any
 
 from daily_task_bot.domain.routing import Route
@@ -37,23 +36,35 @@ class PostingPlan:
     flagged: list[tuple[PreviewLine, str]]
 
 
+def dsr_title(day: date) -> str:
+    """DSR 8-12-2026"""
+    return f"DSR {day.day}-{day.month}-{day.year}"
+
+
+def _title(line: PreviewLine) -> str:
+    return " ".join((line.task_title or "Task").split())
+
+
+def _description(line: PreviewLine, summaries: dict[int, str]) -> str | None:
+    """What was done. A status change made in OpenProject has no description."""
+    if line.external:
+        return None
+    return summaries.get(line.work_package_id, line.work_done).strip() or None
+
+
 def _line_text(line: PreviewLine, summaries: dict[int, str]) -> str:
-    name = f"#{line.work_package_id} {line.task_title}" if line.task_title else f"#{line.work_package_id}"
-    if line.external:  # a status change made in OpenProject
-        return f"- {name}: {line.work_done}"
-    text = f"- {name}: {line.hours} h, {summaries.get(line.work_package_id, line.work_done)}"
-    return f"{text} ({line.status_note})" if line.status_note else text
+    parts = [_title(line)]
+    description = _description(line, summaries)
+    if description:
+        parts.append(description)
+    if line.status:
+        parts.append(f"Status: {line.status}")
+    return "\n".join(parts)
 
 
 MAX_CARD_WIDGETS = 90  # Chat allows 100 per card
 MAX_CARD_BYTES = 28_000  # Chat allows 32,000
 GREY = "#5F6368"
-
-
-def _h(value: Decimal) -> str:
-    """2.00 -> 2, 1.50 -> 1.5"""
-    text = f"{value.normalize():f}"
-    return text if "." in text or "E" not in text else f"{value:f}"
 
 
 def _esc(text: str) -> str:
@@ -65,36 +76,27 @@ def _grey(text: str) -> str:
 
 
 def _task_block(line: PreviewLine, summaries: dict[int, str]) -> str:
-    name = f"#{line.work_package_id} {line.task_title}" if line.task_title else f"#{line.work_package_id}"
-    if line.external:  # a status change made in OpenProject
-        return f"<b>{_esc(name)}</b><br>{_grey(line.work_done)}"
-    block = f"<b>{_esc(name)}</b> · {_h(line.hours)} h<br>{_esc(summaries.get(line.work_package_id, line.work_done))}"
-    if line.status_note:
-        block += f"<br>{_grey(line.status_note)}"
+    block = f"<b>{_esc(_title(line))}</b>"
+    description = _description(line, summaries)
+    if description:
+        block += "<br>" + "<br>".join(_esc(part) for part in description.splitlines() if part.strip())
+    if line.status:
+        block += f"<br>{_grey('Status: ' + line.status)}"
     return block
 
 
 def build_post_card(employee_name: str, dsr_date: date, projects: Mapping[str | None, Sequence[PreviewLine]],
                     summaries: dict[int, str]) -> dict[str, Any] | None:
     """The post as a card, or None when it would not fit one (the plain text is posted instead)."""
-    own = [line for group in projects.values() for line in group if not line.external]
-    changes = [line for group in projects.values() for line in group if line.external]
-    total = sum((line.hours for line in own), Decimal(0))
-    parts = [f"<b>{len(own)} task{'s' if len(own) != 1 else ''}</b> · <b>{_h(total)} h</b> reported"]
-    if changes:
-        parts.append(f"{len(changes)} status update{'s' if len(changes) != 1 else ''} in OpenProject")
-    sections: list[dict[str, Any]] = [{"widgets": [{"textParagraph": {"text": " · ".join(parts)}}]}]
+    sections: list[dict[str, Any]] = []
     for heading, group in projects.items():
         widgets: list[dict[str, Any]] = []
-        for index, line in enumerate(group):
-            if index:
+        for line in group:
+            if widgets:
                 widgets.append({"divider": {}})
             widgets.append({"textParagraph": {"text": _task_block(line, summaries)}})
         sections.append({"header": heading or "Other", "widgets": widgets})
-    card = {
-        "header": {"title": "Daily update", "subtitle": f"{employee_name} · {dsr_date.strftime('%a, %d %b %Y')}"},
-        "sections": sections,
-    }
+    card = {"header": {"title": dsr_title(dsr_date), "subtitle": employee_name}, "sections": sections}
     widget_count = sum(len(section["widgets"]) for section in sections)
     if widget_count > MAX_CARD_WIDGETS or len(json.dumps(card).encode("utf-8")) > MAX_CARD_BYTES:
         return None
@@ -119,14 +121,15 @@ def plan_routed_posts(
     posts: list[PostPlan] = []
     for space in sorted(result.grouped, key=lambda s: result.labels[s]):
         entries = result.grouped[space]
-        body = [f"Daily update for {dsr_date.isoformat()} from {employee_name}:"]
+        body = [f"*{dsr_title(dsr_date)}* · {employee_name}"]
         projects: dict[str | None, list[PreviewLine]] = {}
         for line in entries:
             projects.setdefault(line.project, []).append(line)
         for heading, group in projects.items():
+            body.append("")
             if heading:  # the project is named once; the tasks under it carry no project label
                 body.append(f"*{heading}*")
-            body += [_line_text(line, summaries) for line in group]
+            body.append("\n\n".join(_line_text(line, summaries) for line in group))
         posts.append(PostPlan(
             space_id=space,
             label=result.labels[space],

@@ -57,9 +57,9 @@ def test_merge_adds_a_line_for_tasks_not_in_the_dsr_and_a_note_for_those_in_it()
     assert [(m.work_package_id, m.external) for m in merged] == [(701, False), (702, True)]
     plan = plan_routed_posts(employee_name="Asha", dsr_date=DAY, lines=merged, roles_by_project={}, routes=[],
                              project_spaces={10: "spaces/A"}, labels={"spaces/A": "A"})
+    assert merged[1].status == "In progress" and merged[1].task_title == "Export"
     assert plan.posts[0].text.splitlines()[1:] == [
-        "- #701: 2 h, Login UAT passed. (status changed in OpenProject from In progress to Tested)",
-        "- #702 Export: status changed in OpenProject from New to In progress"]
+        "", "Task", "Login UAT passed.", "", "Export", "Status: In progress"]  # the changed task: title and status
 
 
 def test_post_names_each_project_once_with_the_task_names_under_it():
@@ -71,9 +71,9 @@ def test_post_names_each_project_once_with_the_task_names_under_it():
     plan = plan_routed_posts(employee_name="Asha", dsr_date=DAY, lines=lines, roles_by_project={}, routes=[],
                              project_spaces={5: "spaces/A", 6: "spaces/A"}, labels={"spaces/A": "A"})
     assert plan.posts[0].text.splitlines() == [
-        "Daily update for 2026-12-04 from Asha:",
-        "*GPL › Phase 2*", "- #1 Setup build: 2 h, Built it.", "- #2 Docs: 1 h, Wrote docs.",
-        "*GPL*", "- #3 Login bug: 3 h, Fixed login."]
+        "*DSR 4-12-2026* · Asha",
+        "", "*GPL › Phase 2*", "Setup build", "Built it.", "", "Docs", "Wrote docs.",
+        "", "*GPL*", "Login bug", "Fixed login."]
 
 
 def test_client_is_the_top_level_project():

@@ -25,6 +25,8 @@ The only OpenProject writes the bot performs:
   "Due dates" below
 - updating a work package's progress fields (`PATCH /api/v3/work_packages/{id}`, body limited to the lock
   version, Work, Remaining work, % Complete and Description), see "Progress fields" below
+- adding a comment to a work package, only to carry the proof link an employee typed
+  (`POST /api/v3/work_packages/{id}/activities`, body limited to the comment), see "Proof link" below
 - changing a work package's assignee, when the assigned employee gives the task to someone else from Chat
   (`PATCH /api/v3/work_packages/{id}`, body limited to the lock version and the new assignee), see
   "Reassigning a task" below
@@ -173,7 +175,8 @@ and no migration: every task is saved through the same path as the long form.
   button for OpenProject), then
   row 1: **Hours worked** | **Pending hours** (the remaining-hours box);
   row 2: **Completed %** | **Remaining %** (optional);
-  row 3: **Description** (the work done; there is no second note box) | **Status**.
+  row 3: **Description** (the work done; there is no second note box) | **Status**;
+  then one full-width optional box, **Proof link (failed test / blocker)**.
   Two boxes share a row with a small gap, so a dropdown is half width. Dropdown items are cut at 36 characters.
   Boxes are filled with what is already saved for today.
 - **The foot of every card** has the same two rows, in the same place: first the short buttons **Due date**,
@@ -209,6 +212,25 @@ and no migration: every task is saved through the same path as the long form.
 - **OpenProject:** a task added from Chat always has a start date (today) and a due date. The Add a task card has a
   **Due date (required)** picker that starts on today; a blank date, or a date before today, is refused and nothing is
   created. The bot never clears a date, so a task cannot lose its due date through Chat.
+
+## Proof link (failed tests and blockers)
+
+- Every task card has an optional **Proof link (failed test / blocker)** box. A tester pastes the link to the
+  evidence there. It takes any text or link as typed: nothing checks that it is a web address (at most 1000
+  characters). It is optional for every status.
+- On Save it goes to OpenProject as a comment on the task, in the Activity tab, as `Proof link: <what was typed>`
+  followed by a small marker line (`[dtb:dsr-entry:...]`, like the one on time entries). It goes out last, after the
+  time entry and the status/progress PATCH, so a problem with the comment cannot hold anything else back. A task with
+  a link therefore takes one more request than a task without one.
+- It is saved with the entry (`dsr_entries.proof_link`) and shown again in the box. Saving the same link again posts
+  nothing. A different link later is posted as a further comment: the bot never edits or deletes a comment. A blank
+  box means "no change", so it cannot remove a link already sent.
+- Before posting, the bot looks for its marker among the task's comments, so a reply lost on the way never leads
+  to a second comment. If OpenProject is unreachable, the 5-minute background pass retries it.
+- The comment is allowed on a closed task (a failed test may be reported after it was closed), but not on a task
+  that is not assigned to the employee: that goes to review, like the other writes.
+- A link typed with no hours is not dropped silently: the card says to enter the hours, and keeps what was typed.
+- The OpenProject account the bot uses needs permission to add comments on the project.
 
 ## Everything goes to OpenProject at once
 
@@ -376,7 +398,8 @@ Needs the TL's approval: it widens the write rule from status and progress field
 - Assigning a task that is not the employee's own, or to someone OpenProject does not allow for it.
 - Changing any work-package field other than status, dates, the progress fields and (own task only) the assignee.
 - Editing or deleting time entries.
-- Any OpenProject write other than the ones listed in "Rule" above (time entries, status, dates, progress fields, assignee, a new task).
+- Any OpenProject write other than the ones listed in "Rule" above (time entries, status, dates, progress fields, assignee, a new task, a proof-link comment).
+- Editing or deleting a comment.
 - External writes while `DTB_ALLOW_EXTERNAL_WRITES=false`.
 
 ## Routing and preview (Phase B and C)
@@ -389,11 +412,14 @@ Needs the TL's approval: it widens the write rule from status and progress field
   or more spaces is `ambiguous`. Neither is guessed.
 - **Flagged entries are held for review.** They do not stop routed entries.
 - **`PREVIEW` shows the routing** of today's saved entries, grouped by space. It sends nothing.
-- **The post is a card, one per employee per space per day.** Header: "Daily update" with the employee's name and
-  the date. Then a one-line total ("3 tasks · 6.5 h reported", plus how many status updates were made in
-  OpenProject). Then one section per project, named once as its heading, with a block for each task: the task number
-  and name in bold with the hours, the summary of the work, and, in grey, a status change ("Status changed in
-  OpenProject from In progress to Tested"). Tasks are separated by a line. The same text is sent as plain
+- **The post is a card, one per employee per space per day.** Title: "DSR 8-12-2026" (day-month-year), with the
+  employee's name under it. Then one section per project, named once as its heading, with a block for each task:
+  the task title in bold, the summary of the work the employee wrote for it, and, in grey, its status ("Status: In
+  progress": the status chosen in the DSR, else the task's current one). **No hours and no task numbers.** A task
+  whose status was changed directly in OpenProject shows its title and the new status only. Tasks are separated by a
+  line.
+- **Tasks with no update are not mentioned.** The post lists only what was reported or changed that day. The same
+  text is sent as plain
   fallback text, which Chat shows in notifications. Work text is escaped, so it cannot change the layout. A post
   too big for one card (over 90 widgets or 28,000 bytes) goes out as plain text instead, and so does one Chat
   rejects with a 400 (it posts nothing then, so there is no duplicate). The `UPDATE [task]` form also shows the
