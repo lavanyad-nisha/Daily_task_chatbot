@@ -23,10 +23,16 @@ def assert_test_database(url: str) -> None:
         )
 
 
-def make_engine(url: str) -> Engine:
+# The app waits at most this long for a row another transaction holds. The bot runs as one process with blocking
+# database calls, so waiting without a limit for a lock its own unfinished request holds would freeze it for good.
+APP_LOCK_TIMEOUT_MS = 5000
+
+
+def make_engine(url: str, *, lock_timeout_ms: int | None = None) -> Engine:
     if not url.startswith("postgresql+psycopg://"):
         raise ValueError("Database URL must use the postgresql+psycopg:// driver.")
-    return create_engine(url, pool_pre_ping=True, future=True)
+    connect_args = {} if lock_timeout_ms is None else {"options": f"-c lock_timeout={int(lock_timeout_ms)}"}
+    return create_engine(url, pool_pre_ping=True, future=True, connect_args=connect_args)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:

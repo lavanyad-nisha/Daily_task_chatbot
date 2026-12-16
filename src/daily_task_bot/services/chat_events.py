@@ -51,6 +51,10 @@ from daily_task_bot.domain.chat_cards import (
     PAGE_PICK,
     PAGE_REASSIGN,
     PAGE_SAVE,
+    TYPED_PARAM,
+    UNSAVED_NOTE,
+    decode_typed,
+    encode_typed,
     REASSIGN_FUNCTION,
     SET_DATES_FUNCTION,
     SUBMIT_FUNCTION,
@@ -782,7 +786,7 @@ async def _save_page_task(common: dict[str, Any], session: Session, op_client: A
 
 
 async def _opened_card(action: str, op_client: Any, settings: Settings, employee: Employee, today: date,
-                       wp_id: int, note: str = "") -> dict[str, Any]:
+                       wp_id: int, note: str = "", typed: str = "") -> dict[str, Any]:
     """The card a task-card button opens: Add a task, the dates, or the list of people to give the task to."""
     if action == PAGE_NEWTASK:
         return await _new_task_card_for(op_client, settings, employee, today, from_dsr=True)
@@ -791,7 +795,8 @@ async def _opened_card(action: str, op_client: Any, settings: Settings, employee
         return _text(note or f"#{wp_id} is no longer on your list. Type DSR to open today's form.")
     if action == PAGE_DUE:
         return build_task_dates_card(employee_name=employee.name, dsr_date=today, task=task,
-                                     openproject_url=settings.openproject_base_url)
+                                     openproject_url=settings.openproject_base_url, typed=typed,
+                                     note=UNSAVED_NOTE if typed else None)
     people = await _assignees_for(op_client, settings, employee, wp_id)
     if not people:
         return _text(note or f"No one else can be assigned #{wp_id} in OpenProject.")
@@ -818,8 +823,13 @@ async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, se
         # stored first, as Next does; if that is refused, the person stays on the task with the reason.
         saved_ok, saved_note = await _save_page_task(common, session, op_client, settings, employee, today, now,
                                                      wp_id, explicit=False)
-        if saved_ok:
-            card = await _opened_card(action, op_client, settings, employee, today, wp_id)
+        # Due date opens even when the hours were refused for want of one: a task with no due date refuses hours until this
+        # very card sets one. What was typed travels with the card and is put back in the boxes afterwards.
+        typed_json = ""
+        if action == PAGE_DUE and NO_DUE_DATE in saved_note:
+            typed_json = encode_typed(typed_values(common.get("formInputs") or {}, wp_id))
+        if saved_ok or typed_json:
+            card = await _opened_card(action, op_client, settings, employee, today, wp_id, typed=typed_json)
             return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **card} if "cardsV2" in card else card
         listed = (await task_overview(op_client, employee, settings, today)).listed
         body = await _page_card(op_client, settings, employee, today, listed, prefill_for(session, employee, today),
@@ -860,6 +870,10 @@ async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, se
         note = "No date was changed."
     typed = (typed_values(common.get("formInputs") or {}, wp_id)
              if not ok and target == wp_id and action not in (PAGE_DATES, PAGE_REASSIGN) else None)
+    if action in (PAGE_DATES, PAGE_OPEN) and target == wp_id:
+        typed = decode_typed(params.get(TYPED_PARAM))  # back from the Due date card: refill the boxes
+        if typed is not None:
+            note = (note + "\n" if note else "") + UNSAVED_NOTE
     if summary:
         body = _summary_card(employee, today, listed, prefill, note or None, can_add_task=_can_add_tasks(settings))
     else:
@@ -917,6 +931,9 @@ async def _push_now_for(session: Session, op_client: Any, settings: Settings, em
     ))
     if entry is None:
         return []
+    # Keep what was saved before anything is sent. If a later step fails, the records are still there, with the
+    # markers that stop the hours being sent a second time.
+    session.commit()
     statuses = await op_client.get_statuses()
     results = await push_entry_now(
         session, entry=entry, client=op_client, statuses=statuses,
@@ -1298,6 +1315,9 @@ async def _list_items(word: str, *, session: Session, op_client: Any, space_id: 
     return (items, f"Sub-projects of {client.name}. Reply with ROUTE and the number, for example ROUTE 2.", marks)
 
 
+NO_DUE_DATE = "has no due date"
+
+
 async def _validate_tasks(op_client: Any, employee: Employee, work_package_ids: list[int], today: date,
                          rules: TaskRules | None = None, due_picked: frozenset[int] = frozenset()) -> list[str]:
     """Why hours cannot be saved on these tasks, one text per problem. `due_picked` lists tasks whose due date
@@ -1316,7 +1336,7 @@ async def _validate_tasks(op_client: Any, employee: Employee, work_package_ids: 
         elif is_completed(detail, rules):
             problems.append(f"#{wp_id} is already completed")
         elif rules.require_due_date and detail.due_date is None and wp_id not in due_picked:
-            problems.append(f"#{wp_id} has no due date. Set one first (the Due date button, or type "
+            problems.append(f"#{wp_id} {NO_DUE_DATE}. Set one first (the Due date button, or type "
                             f"DUE {wp_id}), then save the hours")
     return problems
 

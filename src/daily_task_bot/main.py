@@ -23,7 +23,7 @@ from daily_task_bot.api.security import require_run_secret
 from daily_task_bot.clients.gchat import GChatClient
 from daily_task_bot.clients.openproject import OpenProjectClient
 from daily_task_bot.config import Settings, get_settings, live_configuration_problems
-from daily_task_bot.db.engine import make_engine, make_session_factory
+from daily_task_bot.db.engine import APP_LOCK_TIMEOUT_MS, make_engine, make_session_factory
 from daily_task_bot.services.background import background_sync_loop
 from daily_task_bot.domain.task_window import TaskRules
 from daily_task_bot.services.daily_run import run_daily_summary
@@ -36,7 +36,8 @@ async def lifespan(_app: FastAPI):
     task = None
     stop = asyncio.Event()
     if settings.background_sync_enabled and settings.database_url is not None:
-        factory = make_session_factory(make_engine(settings.database_url.get_secret_value()))
+        factory = make_session_factory(make_engine(settings.database_url.get_secret_value(),
+                                                   lock_timeout_ms=APP_LOCK_TIMEOUT_MS))
         task = asyncio.create_task(background_sync_loop(settings, factory, stop))
     try:
         yield

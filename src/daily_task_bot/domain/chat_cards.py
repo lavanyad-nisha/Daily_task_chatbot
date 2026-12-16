@@ -12,6 +12,7 @@ Form input names encode the work package ID, so the submission can be mapped bac
 """
 
 import html
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -680,13 +681,15 @@ MAX_SUMMARY_TASKS = 10  # tasks named on the finish card
 
 
 def _page_button(text: str, dsr_date: date, wp_id: int, action: str, task: "CardTask | None" = None,
-                 filled: bool = False) -> dict[str, Any]:
+                 filled: bool = False, typed: str = "") -> dict[str, Any]:
     """A button on a task card. A button that saves carries the dates the card showed, so only dates the person
     changed on the card are sent."""
     parameters = [{"key": "dsr_date", "value": dsr_date.isoformat()}, {"key": "task", "value": str(wp_id)},
                   {"key": "do", "value": action}]
     if task is not None:
         parameters.append({"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])})
+    if typed:
+        parameters.append({"key": TYPED_PARAM, "value": typed})
     button: dict[str, Any] = {"text": text, "onClick": {"action": {"function": PAGE_FUNCTION,
                                                                     "parameters": parameters}}}
     if filled:
@@ -759,13 +762,16 @@ def build_task_reassign_card(*, employee_name: str, dsr_date: date, task: CardTa
 
 
 def build_task_dates_card(*, employee_name: str, dsr_date: date, task: CardTask,
-                          openproject_url: str | None = None, note: str | None = None) -> dict[str, Any]:
-    """The Due date card opened from a task: start and end date side by side, Set dates and Back."""
+                          openproject_url: str | None = None, note: str | None = None, typed: str = ""
+                          ) -> dict[str, Any]:
+    """The Due date card opened from a task: start and end date side by side, Set dates and Back. `typed` is what
+    was in the task's boxes and not saved yet (encode_typed); both buttons carry it back."""
     wp = task.work_package_id
     columns = _dates_widgets(task)[0]
     widgets = [*_note_widget(note, False), _task_line(task, openproject_url), columns,
-               button_row([_page_button("Back", dsr_date, wp, PAGE_OPEN),
-                           _page_button("Set dates", dsr_date, wp, PAGE_DATES, task, filled=True)], right=True)]
+               button_row([_page_button("Back", dsr_date, wp, PAGE_OPEN, typed=typed),
+                           _page_button("Set dates", dsr_date, wp, PAGE_DATES, task, filled=True, typed=typed)],
+                          right=True)]
     return {"cardsV2": [{"cardId": f"dates-page-{wp}", "card": {
         "header": {"title": "Due date", "subtitle": f"{employee_name}  ·  {dsr_date.isoformat()}"},
         "sections": [{"widgets": widgets}],
@@ -798,6 +804,29 @@ def typed_values(form_inputs: dict[str, Any], wp_id: int) -> dict[str, str | Non
             "proof": _value(form_inputs, proof_field(wp_id)) or None,
             "remaining_percent": _value(form_inputs, remaining_percent_field(wp_id)) or None,
             "status": status if status and status != NO_CHANGE else None}
+
+
+TYPED_PARAM = "typed"
+TYPED_KEYS = ("hours", "work", "remaining_hours", "remaining", "percent", "proof", "remaining_percent", "status")
+MAX_TYPED_BYTES = 10_000  # two buttons carry it, and Chat allows 32,000 bytes for the whole card
+UNSAVED_NOTE = "What you typed is kept but not saved yet. Press Save on the task once the due date is set."
+
+
+def encode_typed(values: dict[str, str | None]) -> str:
+    """The unsaved boxes of one task for a button parameter. "" when there is nothing, or too much to carry."""
+    kept = {k: v for k, v in values.items() if k in TYPED_KEYS and v}
+    text = json.dumps(kept, ensure_ascii=False) if kept else ""
+    return text if len(text.encode("utf-8")) <= MAX_TYPED_BYTES else ""
+
+
+def decode_typed(text: str | None) -> dict[str, str | None] | None:
+    try:
+        raw = json.loads(text or "")
+    except ValueError:
+        return None
+    if not isinstance(raw, dict) or not raw:
+        return None
+    return {k: str(raw[k]) if raw.get(k) else None for k in TYPED_KEYS}
 
 
 def build_task_page_card(

@@ -64,8 +64,8 @@ def test_zero_remaining_hours_means_done():
 
 
 def test_a_typed_percent_is_the_percent_written():
-    v = progress_values(spent_hours=D(3), remaining_hours=D(1), completed=False, percent=40)
-    assert (v.work_hours, v.remaining_hours, v.percent) == (D(4), D(1), 40)  # not the 75 the hours would give
+    v = progress_values(spent_hours=D(3), remaining_hours=D(3), completed=False, percent=60)
+    assert (v.work_hours, v.remaining_hours, v.percent) == (D("7.5"), D(3), 60)  # OpenProject needs all three to agree
 
 
 def test_a_typed_percent_alone_writes_only_the_percent():
@@ -328,12 +328,23 @@ def test_a_typed_percent_alone_sets_only_percent_complete_in_openproject(factory
     assert record(factory, entry_id).status == "sent"
 
 
+@pytest.mark.parametrize("spent, remaining, percent, estimate", [
+    (3, 1, 40, None),    # Work would be 1.67 h, less than the 3 h already spent
+    (2, 0, 60, None),    # nothing left, yet not complete
+    (2, 3, 100, None),   # complete, yet 3 h left
+    (2, 5, 60, 10)])     # the estimate on the task is kept, and says 50 %
+def test_hours_that_cannot_agree_with_the_typed_percent_are_left_out(spent, remaining, percent, estimate):
+    v = progress_values(spent_hours=D(spent), remaining_hours=D(remaining), completed=False, percent=percent,
+                        estimate=None if estimate is None else D(estimate))
+    assert (v.work_hours, v.remaining_hours, v.percent) == (None, None, percent)
+
+
 @needs_db
 def test_a_typed_percent_beats_the_one_worked_out_from_the_hours(factory):
-    seed(factory, remaining=D(1), percent=40)
+    seed(factory, remaining=D(3), percent=60)
     op = FakeOpenProject(spent=D(3))
     run(factory, op)
-    assert op.progress == [{"lock": 4, "work": "PT4H0M", "remaining": "PT1H0M", "percent": 40,
+    assert op.progress == [{"lock": 4, "work": "PT7H30M", "remaining": "PT3H0M", "percent": 60,
                             "description": None}]
 
 
