@@ -193,6 +193,28 @@ def progress_fingerprint(entry) -> dict[str, Any]:
     }
 
 
+# ---- proof link (a comment on the OpenProject work package) -------------------------
+
+COMMENT_TARGET = "openproject_comment"
+MAX_PROOF_LENGTH = 1000
+
+
+def openproject_comment_idempotency_key(dsr_entry_id: int, revision: int = 0) -> str:
+    """Revision 0 is the first proof link of the entry. A changed link after that went out is a further comment."""
+    base = f"dtb:dsr-entry:{dsr_entry_id}:{COMMENT_TARGET}"
+    return base if revision == 0 else f"{base}:r{revision}"
+
+
+def comment_fingerprint(entry, revision: int) -> dict[str, Any]:
+    return {"entry": entry.id, "revision": revision, "workPackageId": entry.work_package_id,
+            "link": (getattr(entry, "proof_link", None) or "").strip()}
+
+
+def proof_comment_text(link: str, key: str) -> str:
+    """The comment: the label, the link as typed, and the marker that lets a retry find it again."""
+    return f"Proof link: {link.strip()}\n[{key}]"
+
+
 # ---- Jibble hour entries (internal fingerprint only) -------------------------------
 
 JIBBLE_TARGET = "jibble_time"

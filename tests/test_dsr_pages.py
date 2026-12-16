@@ -117,7 +117,8 @@ def test_card_shows_progress_one_task_and_the_boxes():
     card = _page(position=2, total=10, saved_count=4)
     assert "Task 2 of 10" in _all_text(card) and "4 saved" in _all_text(card)
     names = {w["textInput"]["name"] for w in _widgets(card) if "textInput" in w}
-    assert names == {hours_field(101), work_field(101), remaining_hours_field(101), "pct_101", "rempct_101"}
+    assert names == {hours_field(101), work_field(101), remaining_hours_field(101), "pct_101", "rempct_101",
+                     "proof_101"}
     assert any(w.get("selectionInput", {}).get("name") == status_field(101) for w in _widgets(card))
     assert len(_widgets(card)) < 20  # a short card, however many tasks there are
     assert len(json.dumps(card).encode()) < MAX_CARD_BYTES
@@ -660,3 +661,118 @@ def test_the_update_command_refuses_a_task_with_no_due_date_too(chat):
     chat.op = NoDueOpenProject()
     reply = chat.send(_message("UPDATE 101 2 fixed it"))
     assert "no due date" in json.dumps(reply) and chat.entries() == []
+
+
+# ---- proof link: pasted in the card, posted as a comment on the task -----------------------------------
+
+def _proof_click(wp, do, *, hours="", work="", proof="", percent=""):
+    event = _pct_click(wp, do, hours=hours, work=work, percent=percent)
+    event["common"]["formInputs"][f"proof_{wp}"] = {"stringInputs": {"value": [proof]}}
+    return event
+
+
+class CommentOpenProject(LiveOpenProject):
+    """The live fake plus the task's comments: what is on the task and what was posted."""
+
+    def __init__(self):
+        super().__init__()
+        self.comments: list[tuple[int, str]] = []
+        self.fail_comment = False
+
+    async def list_work_package_comments(self, wp_id):
+        return [text for wp, text in self.comments if wp == wp_id]
+
+    async def add_work_package_comment(self, wp_id, text):
+        if self.fail_comment:
+            from daily_task_bot.clients.openproject import OpenProjectTransportError
+            raise OpenProjectTransportError("POST failed: ConnectError")
+        self.comments.append((wp_id, text))
+
+
+def test_the_task_card_has_an_optional_proof_link_box_filled_with_what_is_saved():
+    box = _boxes(_page())["proof_101"]
+    assert box["label"] == "Proof link (failed test / blocker)" and "value" not in box
+    saved = _boxes(_page(saved={"proof": "https://proof.example/doc"}, is_saved=True))["proof_101"]
+    assert saved["value"] == "https://proof.example/doc"
+
+
+@pytestmark_db
+def test_a_proof_link_is_posted_as_a_comment_on_the_task_when_saved(chat):
+    chat.op = CommentOpenProject()
+    reply = chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested login", proof="https://p.example/a"),
+                      **LIVE)
+    [(wp, text)] = chat.op.comments
+    assert wp == 101 and text.startswith("Proof link: https://p.example/a\n[dtb:dsr-entry:")
+    assert "proof link added to the comments of #101" in _all_text(reply)
+    [entry] = chat.entries()
+    assert entry.proof_link == "https://p.example/a"
+    assert _boxes(chat.send(_click(101, PAGE_OPEN)))["proof_101"]["value"] == "https://p.example/a"
+
+
+@pytestmark_db
+def test_any_text_is_accepted_as_the_proof_not_only_a_web_address(chat):
+    chat.op = CommentOpenProject()
+    chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested", proof=r"\\share\qa\login-fail.png"), **LIVE)
+    assert chat.op.comments[0][1].startswith("Proof link: \\\\share\\qa\\login-fail.png")
+
+
+@pytestmark_db
+def test_no_comment_is_posted_without_a_proof_link(chat):
+    chat.op = CommentOpenProject()
+    chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested"), **LIVE)
+    assert chat.op.comments == []
+
+
+@pytestmark_db
+def test_saving_the_same_proof_link_again_posts_nothing_more(chat):
+    chat.op = CommentOpenProject()
+    chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested", proof="https://p.example/a"), **LIVE)
+    chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested", proof="https://p.example/a"), **LIVE)
+    assert len(chat.op.comments) == 1
+
+
+@pytestmark_db
+def test_a_different_proof_link_later_is_a_further_comment_and_never_an_edit(chat):
+    chat.op = CommentOpenProject()
+    chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested", proof="https://p.example/a"), **LIVE)
+    chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested", proof="https://p.example/b"), **LIVE)
+    texts = [t for _, t in chat.op.comments]
+    assert len(texts) == 2 and texts[0].startswith("Proof link: https://p.example/a")
+    assert texts[1].startswith("Proof link: https://p.example/b") and texts[0] != texts[1]
+    assert chat.entries()[0].proof_link == "https://p.example/b"
+
+
+@pytestmark_db
+def test_a_proof_link_that_could_not_be_posted_is_kept_and_retried_without_a_duplicate(chat):
+    from daily_task_bot.db.models import ExternalSyncRecord
+    chat.op = CommentOpenProject()
+    chat.op.fail_comment = True
+    reply = chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested", proof="https://p.example/a"), **LIVE)
+    assert chat.op.comments == [] and "✓ Saved #101" in _all_text(reply)
+    assert "proof link for #101 will be retried" in _all_text(reply)
+    [record] = chat.session.scalars(select(ExternalSyncRecord).where(
+        ExternalSyncRecord.target == "openproject_comment")).all()
+    assert record.status == "retry_wait"
+    # the link is on the task although the reply was lost: the retry finds its marker and posts nothing again
+    chat.op.fail_comment = False
+    chat.op.comments.append((101, f"Proof link: https://p.example/a\n[{record.idempotency_key}]"))
+    from daily_task_bot.services.openproject_time_sync import process_record
+    record.next_attempt_at = None
+    result = asyncio.run(process_record(chat.session, record, chat.op, now=NOW, statuses=asyncio.run(
+        chat.op.get_statuses()), time_activity_id=4))
+    assert result.action == "reused" and len(chat.op.comments) == 1 and record.status == "sent"
+
+
+@pytestmark_db
+def test_a_proof_link_typed_without_hours_is_not_dropped_silently(chat):
+    chat.op = CommentOpenProject()
+    reply = chat.send(_proof_click(101, PAGE_SAVE, proof="https://p.example/a"), **LIVE)
+    assert "enter the hours worked" in _all_text(reply) and chat.entries() == [] and chat.op.comments == []
+    assert _boxes(reply)["proof_101"]["value"] == "https://p.example/a"
+
+
+@pytestmark_db
+def test_a_very_long_proof_is_refused_and_nothing_is_saved(chat):
+    chat.op = CommentOpenProject()
+    reply = chat.send(_proof_click(101, PAGE_SAVE, hours="1", work="Tested", proof="x" * 1001), **LIVE)
+    assert "proof link for #101 is too long" in _all_text(reply) and chat.entries() == []
