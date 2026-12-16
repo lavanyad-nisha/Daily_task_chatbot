@@ -23,6 +23,7 @@ from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee
 from daily_task_bot.domain.chat_cards import (
     MAX_CARD_BYTES,
     PAGE_BACK,
+    PAGE_DUE,
     PAGE_FINISH,
     PAGE_FUNCTION,
     PAGE_NEXT,
@@ -661,6 +662,30 @@ def test_the_update_command_refuses_a_task_with_no_due_date_too(chat):
     chat.op = NoDueOpenProject()
     reply = chat.send(_message("UPDATE 101 2 fixed it"))
     assert "no due date" in json.dumps(reply) and chat.entries() == []
+
+
+@pytestmark_db
+def test_due_date_opens_when_hours_are_typed_on_a_task_with_no_due_date(chat):
+    """Those hours cannot be saved without a due date, so the button that sets one must still open."""
+    chat.op = NoDueOpenProject()
+    reply = chat.send(_click(101, PAGE_DUE, hours="1.5", work="wrote it", status="8"))
+    assert reply["cardsV2"][0]["cardId"] == "dates-page-101" and chat.entries() == []
+    back, set_dates = [b for b in _all_buttons(reply)]
+    for button in (back, set_dates):  # either way back, the boxes are filled again
+        params = _params(button)
+        again = chat.send({"type": "CARD_CLICKED", "user": {"name": CHAT_USER}, "space": SPACE, "common": {
+            "invokedFunction": PAGE_FUNCTION, "parameters": params, "formInputs": {}}})
+        boxes = _boxes(again)
+        assert _shown_task(again) == 101 and "not saved yet" in _all_text(again)
+        assert boxes[hours_field(101)]["value"] == "1.5" and boxes[work_field(101)]["value"] == "wrote it"
+    assert chat.entries() == []
+
+
+def test_typed_values_are_not_carried_when_they_would_not_fit_the_card():
+    from daily_task_bot.domain.chat_cards import decode_typed, encode_typed
+    assert encode_typed({"hours": "1", "work": "x" * 11_000}) == "" and encode_typed({"hours": None}) == ""
+    assert decode_typed(encode_typed({"hours": "1", "work": "é \"q\""}))["work"] == "é \"q\""
+    assert decode_typed("not json") is None and decode_typed(None) is None and decode_typed("[1]") is None
 
 
 # ---- proof link: pasted in the card, posted as a comment on the task -----------------------------------

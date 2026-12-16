@@ -25,7 +25,7 @@ from daily_task_bot.api.security import require_run_secret
 from daily_task_bot.clients.jibble import JibbleAuth, JibbleClient
 from daily_task_bot.clients.openproject import OpenProjectClient
 from daily_task_bot.config import Settings, get_settings, jibble_configuration_problems
-from daily_task_bot.db.engine import make_engine, make_session_factory
+from daily_task_bot.db.engine import APP_LOCK_TIMEOUT_MS, make_engine, make_session_factory
 from daily_task_bot.domain.sync_mapping import MAX_HOURS
 from daily_task_bot.services.dsr import (
     DsrConflictError,
@@ -50,7 +50,7 @@ router = APIRouter(prefix="/internal", dependencies=[Depends(require_run_secret)
 
 @lru_cache
 def _session_factory_for(url: str) -> sessionmaker:
-    return make_session_factory(make_engine(url))
+    return make_session_factory(make_engine(url, lock_timeout_ms=APP_LOCK_TIMEOUT_MS))
 
 
 def get_session_factory(settings: Settings = Depends(get_settings)) -> sessionmaker:

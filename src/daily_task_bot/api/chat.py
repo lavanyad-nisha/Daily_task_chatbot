@@ -10,9 +10,11 @@ Both event formats are accepted:
   service account set in DTB_CHAT_ADDON_SERVICE_ACCOUNT
 """
 
+import asyncio
 import logging
 import re
 from typing import Any
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.orm import sessionmaker
@@ -50,6 +52,17 @@ def _safe_body(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(body.get("text"), str):
         return {**body, "text": safe_chat_text(body["text"])}
     return body
+
+
+# One event at a time per person, until it is committed. Save sends to OpenProject while its transaction is open, so
+# a double click would otherwise send twice, or wait in the database for the first click while holding up the event
+# loop the first click needs to finish. The bot runs as one process, so a lock in memory is enough.
+_PERSON_LOCKS: "WeakValueDictionary[str, asyncio.Lock]" = WeakValueDictionary()
+
+
+def _person_lock(event: dict[str, Any]) -> asyncio.Lock:
+    name = str((event.get("user") or {}).get("name") or "")
+    return _PERSON_LOCKS.setdefault(name, asyncio.Lock()) if name else asyncio.Lock()
 
 
 _interpreter: Interpreter | None = None
@@ -93,6 +106,16 @@ async def chat_event(
     addon = is_addon_event(raw)
     event = to_chat_event(raw) if addon else raw
 
+    async with _person_lock(event):
+        body = await _handle(event, factory, op_client, settings, interpreter)
+    body = _safe_body(body)
+    if addon:
+        return to_addon_response(body, settings.chat_endpoint_audience, event.get("type"))
+    return body
+
+
+async def _handle(event: dict[str, Any], factory: sessionmaker, op_client: OpenProjectClient, settings: Settings,
+                  interpreter: Interpreter | None) -> dict[str, Any]:
     with factory() as session:
         try:
             body = await handle_chat_event(event, session=session, op_client=op_client, settings=settings,
@@ -102,8 +125,4 @@ async def chat_event(
             session.rollback()
             log.exception("chat event failed (type=%s)", event.get("type"))
             body = {"text": FAILURE_TEXT}
-
-    body = _safe_body(body)
-    if addon:
-        return to_addon_response(body, settings.chat_endpoint_audience, event.get("type"))
     return body

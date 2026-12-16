@@ -255,8 +255,10 @@ The Completed % box is what is written to OpenProject's **% Complete**. Remainin
 Completed % = 100 minus it; with both they must add up to 100. A whole number from 0 to 100, "60" or "60%".
 
 - With Completed % typed and no Pending hours, only % Complete is written (Work and Remaining work are left alone).
-- With both, Work and Remaining work are written as below and % Complete is the typed percent, not the one worked
-  out from the hours.
+- With both, the typed percent is written. OpenProject refuses a percent that does not match Work and Remaining work,
+  so on a task with no estimate Work is worked out to fit both (3 h left at 60 % is 7.5 h). When they cannot both be
+  true (an estimate is set, 0 h left at 60 %, or Work would be less than the hours already spent), only the percent is
+  written.
 - Nothing typed: % Complete is worked out from the hours, as before.
 - A completed status (Closed, Tested, Resolved, Passed) always means 100 %, whatever was typed.
 

@@ -920,14 +920,17 @@ async def push_entry_now(
 
     It runs the same checks as the scheduled sync on the same records, so nothing is sent twice: the time entry
     carries its marker and a record that is already sent is skipped. Records that exist only once the DSR is
-    past the go-live date are the only ones sent. A record another worker is processing is left to it.
+    past the go-live date are the only ones sent. Each record is locked while it is sent, and one the scheduled
+    sync has already taken is left to it.
     """
     results: list[RecordResult] = []
 
     async def run(target: str) -> None:
         records = session.scalars(select(ExternalSyncRecord).where(
             ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == target,
-            ExternalSyncRecord.status.in_(("pending", "retry_wait"))).order_by(ExternalSyncRecord.revision)).all()
+            ExternalSyncRecord.status.in_(("pending", "retry_wait"))).order_by(ExternalSyncRecord.revision)
+            .with_for_update(skip_locked=True, of=ExternalSyncRecord)
+            .execution_options(populate_existing=True)).all()
         for record in records:
             result = await process_record(
                 session, record, client, now=now, statuses=statuses, dry_run=False,
@@ -940,7 +943,9 @@ async def push_entry_now(
     def record_of(target: str) -> ExternalSyncRecord | None:
         return session.scalar(select(ExternalSyncRecord).where(
             ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == target,
-            ExternalSyncRecord.status.in_(("pending", "retry_wait"))))
+            ExternalSyncRecord.status.in_(("pending", "retry_wait")))
+            .with_for_update(skip_locked=True, of=ExternalSyncRecord)
+            .execution_options(populate_existing=True))
 
     await run(TARGET)
     await _push_rest(session, entry, results, run, record_of, client, statuses, status_choices,

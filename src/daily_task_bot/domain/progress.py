@@ -61,6 +61,11 @@ def progress_values(*, spent_hours: Decimal, remaining_hours: Decimal | None,
     `percent` is the Completed % the employee typed. It is the % Complete that is written, except that a
     completed status always means 100. With a typed percent and no remaining hours only the percent is written.
 
+    OpenProject refuses a % Complete that does not match Work and Remaining work. When a percent and remaining hours
+    are both typed and the task has no estimate, Work is worked out so that both are true (3 h left at 60 % is 7.5 h).
+    When that cannot be done (an estimate is set and is kept, 0 h left at 60 %, or Work would be less than the hours
+    already spent) only the percent is written.
+
     Raises RemainingAboveWork when the remaining hours do not fit in that estimate."""
     if completed:
         remaining = Decimal(0)
@@ -71,17 +76,26 @@ def progress_values(*, spent_hours: Decimal, remaining_hours: Decimal | None,
         return ProgressValues(work_hours=None, remaining_hours=None, percent=max(0, min(100, percent)))
     else:
         remaining = remaining_hours
+    if percent is not None:
+        percent = max(0, min(100, percent))
     work = estimate if estimate else spent_hours + remaining
     if remaining > work:
         raise RemainingAboveWork
-    if percent is None:  # not typed: worked out from the hours
-        if remaining == 0:
-            percent = 100
-        elif work <= 0:
-            percent = 0
-        else:
-            percent = min(99, int(((work - remaining) / work * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)))
-    return ProgressValues(work_hours=work, remaining_hours=remaining, percent=max(0, min(100, percent)))
+    if percent is not None and percent != _percent_of(work, remaining):
+        if not estimate and remaining > 0 and percent < 100:
+            work = (remaining * 100 / (100 - percent)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if percent != _percent_of(work, remaining) or (not estimate and work < spent_hours):
+            return ProgressValues(work_hours=None, remaining_hours=None, percent=percent)
+    return ProgressValues(work_hours=work, remaining_hours=remaining, percent=_percent_of(work, remaining))
+
+
+def _percent_of(work: Decimal, remaining: Decimal) -> int:
+    """The % Complete OpenProject expects for these hours."""
+    if remaining == 0:
+        return 100
+    if work <= 0:
+        return 0
+    return max(0, min(99, int(((work - remaining) / work * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP))))
 
 
 def description_for_completion(existing: str | None, work_done: str, completed: bool) -> str | None:
