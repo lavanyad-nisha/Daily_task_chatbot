@@ -18,6 +18,7 @@ from alembic.config import Config
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
+from cardutil import flat_widgets
 from daily_task_bot.clients.openproject import (
     OpenProjectClient,
     OpenProjectHttpError,
@@ -31,14 +32,15 @@ from daily_task_bot.db.models import DsrEntry, Employee, ExternalSyncRecord, Tas
 from daily_task_bot.domain.chat_cards import (
     MAX_ASSIGNEES,
     PAGE_FUNCTION,
+    PAGE_PICK,
     PAGE_REASSIGN,
     PAGE_SAVE,
     CardTask,
     StatusChoice,
     assignee_field,
     build_task_page_card,
+    build_task_reassign_card,
     hours_field,
-    reassign_section,
     work_field,
 )
 from daily_task_bot.domain.models import WorkPackage
@@ -66,7 +68,7 @@ def _sections(card):
 
 
 def _widgets(card):
-    return [w for s in _sections(card) for w in s.get("widgets", [])]
+    return flat_widgets(card)
 
 
 def _card(**kw):
@@ -74,39 +76,53 @@ def _card(**kw):
                                 saved_count=0, status_choices=[StatusChoice(7, "In progress")], **kw)
 
 
-def test_the_row_has_a_dropdown_of_people_and_a_reassign_button():
-    section = reassign_section(_task(), TODAY, PEOPLE)
-    assert section["header"] == "Reassign" and section["collapsible"] and section["uncollapsibleWidgetsCount"] == 0
-    dropdown = section["widgets"][0]["selectionInput"]
+def _reassign_card(people=PEOPLE):
+    return build_task_reassign_card(employee_name="Lavanya", dsr_date=TODAY, task=_task(), people=people)
+
+
+def test_the_reassign_card_has_a_dropdown_of_people_a_reassign_button_and_back():
+    card = _reassign_card()
+    widgets = _widgets(card)
+    dropdown = next(w for w in widgets if "selectionInput" in w)["selectionInput"]
     assert dropdown["name"] == assignee_field(101) and dropdown["type"] == "DROPDOWN"
     assert [i["text"] for i in dropdown["items"]] == ["Choose a person", "Asha K", "Rakesh M"]
     assert [i["value"] for i in dropdown["items"]] == ["", str(ASHA), str(RAKESH)]
     assert [i["selected"] for i in dropdown["items"]] == [True, False, False]
-    button = section["widgets"][1]["buttonList"]["buttons"][0]
-    params = {p["key"]: p["value"] for p in button["onClick"]["action"]["parameters"]}
-    assert button["text"] == "Reassign" and button["onClick"]["action"]["function"] == PAGE_FUNCTION
+    buttons = next(w for w in widgets if "buttonList" in w)["buttonList"]["buttons"]
+    assert [b["text"] for b in buttons] == ["Reassign"]
+    back = [b for w in widgets if "buttonList" in w for b in w["buttonList"]["buttons"]][-1]
+    assert back["text"] == "Back"
+    params = {p["key"]: p["value"] for p in buttons[0]["onClick"]["action"]["parameters"]}
+    assert buttons[0]["onClick"]["action"]["function"] == PAGE_FUNCTION
     assert params == {"dsr_date": TODAY.isoformat(), "task": "101", "do": PAGE_REASSIGN}
+    assert {p["key"]: p["value"] for p in back["onClick"]["action"]["parameters"]}["do"] == "open"
 
 
 def test_a_long_list_is_cut_to_what_a_dropdown_can_hold():
     many = [(1000 + i, f"Person {i}") for i in range(250)]
-    items = reassign_section(_task(), TODAY, many)["widgets"][0]["selectionInput"]["items"]
+    items = next(w for w in _widgets(_reassign_card(many)) if "selectionInput" in w)["selectionInput"]["items"]
     assert len(items) == MAX_ASSIGNEES + 1 <= 100
 
 
-def test_the_card_shows_the_row_only_when_there_are_people_to_pick():
-    assert not any(s.get("header") == "Reassign" for s in _sections(_card()))
-    assert not any(s.get("header") == "Reassign" for s in _sections(_card(assignees=[])))
-    card = _card(assignees=PEOPLE)
-    assert [s.get("header") for s in _sections(card) if s.get("collapsible")] == ["Due · 12 Dec", "Reassign"]
-    assert _sections(card)[-1]["widgets"][0]["buttonList"]["buttons"][-1]["text"] == "Next"  # nav stays last
+def _foot_buttons(card):
+    """The short buttons in the row above Previous / Next / Save."""
+    return [b["text"] for b in _sections(card)[-2]["widgets"][0]["buttonList"]["buttons"]]
 
 
-def test_save_and_next_never_carry_the_dropdown_choice_as_an_action():
+def test_the_card_shows_the_reassign_button_only_when_there_are_people_to_pick():
+    assert _foot_buttons(_card()) == ["Due date"]
+    assert _foot_buttons(_card(assignees=[])) == ["Due date"]
+    assert _foot_buttons(_card(assignees=PEOPLE)) == ["Due date", "Reassign"]
+    assert not any("selectionInput" in w and w["selectionInput"]["name"] == assignee_field(101)
+                   for w in _widgets(_card(assignees=PEOPLE)))  # the list opens on its own card
+
+
+def test_save_and_next_never_give_the_task_away():
     card = _card(assignees=PEOPLE)
     actions = {p["value"] for w in _widgets(card) if "buttonList" in w for b in w["buttonList"]["buttons"]
                for p in b["onClick"]["action"]["parameters"] if p["key"] == "do"}
-    assert actions == {PAGE_SAVE, "next", PAGE_REASSIGN}
+    assert actions == {PAGE_SAVE, "next", "due", PAGE_PICK}
+    assert PAGE_REASSIGN not in actions  # only the button on the Reassign card does that
 
 
 # ---- the client ----------------------------------------------------------------------------------------
@@ -223,6 +239,10 @@ def _click(wp, do=PAGE_REASSIGN, *, person="", hours="", work=""):
                        "formInputs": inputs}}
 
 
+def _click_pick(wp):
+    return _click(wp, PAGE_PICK)
+
+
 class Chat:
     def __init__(self, session):
         self.session = session
@@ -244,7 +264,7 @@ def _shown_task(card):
     for w in _widgets(card):
         label = w.get("decoratedText", {}).get("topLabel", "")
         if label.startswith("#"):
-            return int(label[1:])
+            return int(label[1:].split()[0])
     return None
 
 
@@ -288,16 +308,17 @@ def test_the_migration_creates_the_reassignment_record(engine):
 @pytestmark_db
 def test_the_card_offers_the_people_openproject_allows_except_yourself(chat):
     chat.op.allowed[101] = [(ME, "Lavanya"), (ASHA, "Asha K"), (RAKESH, "Rakesh M")]
-    card = chat.send(_message("DSR"))
+    card = chat.send(_click_pick(101))  # the Reassign button on the task card opens the list
     names = [i["text"] for w in _widgets(card) if w.get("selectionInput", {}).get("name") == assignee_field(101)
              for i in w["selectionInput"]["items"]]
     assert names == ["Choose a person", "Asha K", "Rakesh M"]
+    assert "Reassign" in _foot_buttons(chat.send(_message("DSR")))
 
 
 @pytestmark_db
-def test_no_reassign_row_while_the_feature_is_off_or_live_writes_are_off(chat):
+def test_no_reassign_button_while_the_feature_is_off_or_live_writes_are_off(chat):
     for kw in ({"reassign_enabled": False}, {"allow_external_writes": False}, {"dry_run": True}):
-        assert not any(s.get("header") == "Reassign" for s in _sections(chat.send(_message("DSR"), **kw))), kw
+        assert "Reassign" not in _foot_buttons(chat.send(_message("DSR"), **kw)), kw
 
 
 @pytestmark_db
@@ -306,7 +327,7 @@ def test_the_card_still_opens_when_openproject_cannot_list_the_people(chat):
         raise OpenProjectHttpError(500, None, "down")
     chat.op.get_available_assignees = boom  # type: ignore[method-assign]
     card = chat.send(_message("DSR"))
-    assert _shown_task(card) == 101 and not any(s.get("header") == "Reassign" for s in _sections(card))
+    assert _shown_task(card) == 101 and "Reassign" not in _foot_buttons(card)
 
 
 @pytestmark_db
@@ -352,8 +373,8 @@ def test_a_refusal_keeps_you_on_the_card_with_what_you_typed(chat):
     reply = chat.send(_click(101, person="999", hours="2", work="half typed"))  # not an allowed person
     assert "does not allow that person" in _text(reply) and "#C05621" in _text(reply)
     assert _shown_task(reply) == 101 and chat.op.patches == [] and chat.records() == []
-    boxes = {w["textInput"]["name"]: w["textInput"] for w in _widgets(reply) if "textInput" in w}
-    assert boxes[hours_field(101)]["value"] == "2" and boxes[work_field(101)]["value"] == "half typed"
+    assert "Reassign task" in _text(reply)  # still on the Reassign card, with the reason above it
+    assert any(w.get("selectionInput", {}).get("name") == assignee_field(101) for w in _widgets(reply))
 
 
 @pytestmark_db

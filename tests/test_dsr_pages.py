@@ -3,7 +3,9 @@
 import argparse
 import asyncio
 import json
+from dataclasses import replace
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -65,13 +67,22 @@ def _sections(card):
 
 
 def _widgets(card):
-    return [w for s in _sections(card) for w in s.get("widgets", [])]
+    """Every widget on the card, with the ones inside side-by-side columns brought out."""
+    out = []
+    for s in _sections(card):
+        for w in s.get("widgets", []):
+            if "columns" in w:
+                out += [inner for c in w["columns"]["columnItems"] for inner in c["widgets"]]
+            else:
+                out.append(w)
+    return out
 
 
 def _buttons(card):
-    """The Back / Save / Next buttons (the Set button on the Due row is a different action)."""
+    """The Back / Save / Next buttons (the Due date / Reassign / + Add task row is a different set)."""
     return [b for w in _widgets(card) if "buttonList" in w for b in w["buttonList"]["buttons"]
-            if b["onClick"]["action"]["function"] == PAGE_FUNCTION]
+            if b["onClick"]["action"]["function"] == PAGE_FUNCTION
+            and _params(b)["do"] in (PAGE_BACK, PAGE_SAVE, PAGE_NEXT, PAGE_FINISH, PAGE_OPEN)]
 
 
 def _all_buttons(card):
@@ -88,17 +99,17 @@ def _all_text(card):
 
 def test_first_card_has_save_and_next_but_no_back():
     buttons = _buttons(_page(position=1, total=3))
-    assert [b["text"] for b in buttons] == ["Save", "Next"]
+    assert [b["text"] for b in buttons] == ["Next", "Save"]
     assert {_params(b)["do"] for b in buttons} == {PAGE_SAVE, PAGE_NEXT}
     assert all(b["onClick"]["action"]["function"] == PAGE_FUNCTION for b in buttons)
     assert all(_params(b)["task"] == "101" and _params(b)["dsr_date"] == TODAY.isoformat() for b in buttons)
 
 
-def test_middle_card_has_back_save_next_and_last_card_finishes():
-    assert [b["text"] for b in _buttons(_page(position=2, total=3))] == ["Back", "Save", "Next"]
+def test_middle_card_has_previous_next_save_and_last_card_finishes():
+    assert [b["text"] for b in _buttons(_page(position=2, total=3))] == ["Previous", "Next", "Save"]
     last = _buttons(_page(position=3, total=3))
-    assert [b["text"] for b in last] == ["Back", "Save", "Finish"]
-    assert _params(last[-1])["do"] == PAGE_FINISH
+    assert [b["text"] for b in last] == ["Previous", "Finish", "Save"]
+    assert _params(last[1])["do"] == PAGE_FINISH
     assert _params(_buttons(_page(position=2, total=3))[0])["do"] == PAGE_BACK
 
 
@@ -106,16 +117,36 @@ def test_card_shows_progress_one_task_and_the_boxes():
     card = _page(position=2, total=10, saved_count=4)
     assert "Task 2 of 10" in _all_text(card) and "4 saved" in _all_text(card)
     names = {w["textInput"]["name"] for w in _widgets(card) if "textInput" in w}
-    assert names == {hours_field(101), work_field(101), remaining_hours_field(101), "remaining_101"}
+    assert names == {hours_field(101), work_field(101), remaining_hours_field(101), "pct_101", "rempct_101"}
     assert any(w.get("selectionInput", {}).get("name") == status_field(101) for w in _widgets(card))
     assert len(_widgets(card)) < 20  # a short card, however many tasks there are
     assert len(json.dumps(card).encode()) < MAX_CARD_BYTES
 
 
-def test_card_has_the_due_row_and_the_set_button():
+def test_the_foot_has_the_three_short_buttons_then_previous_next_save_in_the_right_corner():
+    card = _page(assignees=[(51, "Asha K")], can_add_task=True)
+    rows = [[b["text"] for b in w["buttonList"]["buttons"]] for w in _widgets(card) if "buttonList" in w]
+    assert rows == [["Due date", "Reassign", "+ Add task"], ["Next", "Save"]]
+    nav = _sections(card)[-1]["widgets"][0]  # the last thing on the card
+    assert nav["horizontalAlignment"] == "END" and nav["buttonList"]["buttons"][-1]["type"] == "FILLED"
+    assert "horizontalAlignment" not in _sections(card)[-2]["widgets"][0]  # the three stay on the left
+    assert not any(s.get("collapsible") for s in _sections(card))  # nothing folded in the middle
+    assert not any("dateTimePicker" in w for w in _widgets(card))  # the dates open on their own card
+
+
+def test_the_boxes_are_three_rows_of_two():
     card = _page()
-    assert any(s.get("collapsible") and s["header"].startswith("Due") for s in _sections(card))
-    assert any(b["text"] == "Set" for b in _all_buttons(card))
+    first = _sections(card)[0]["widgets"]
+    rows = [[next(iter(c["widgets"][0].values()))["name"] for c in w["columns"]["columnItems"]]
+            for w in first if "columns" in w]
+    assert rows == [[hours_field(101), remaining_hours_field(101)], ["pct_101", "rempct_101"],
+                    [work_field(101), status_field(101)]]
+    labels = [[next(iter(c["widgets"][0].values()))["label"] for c in w["columns"]["columnItems"]]
+              for w in first if "columns" in w]
+    assert labels == [["Hours worked", "Pending hours"], ["Completed %", "Remaining % (optional)"],
+                      ["Description", "Status"]]
+    assert sum(1 for w in first if "decoratedText" in w) == 1  # project, number, title, status: one widget
+    assert len(first) <= 7
 
 
 def test_card_prefills_saved_values_and_marks_the_task_reported():
@@ -146,15 +177,15 @@ def test_summary_lists_what_is_missing_and_offers_a_way_back():
     text = _all_text(card)
     assert "1 of 3 tasks saved" in text and "#102 Task 102" in text and "#103 Task 103" in text
     buttons = _buttons(card)
-    assert [b["text"] for b in buttons] == ["Go to first unreported task", "Back"]
-    assert _params(buttons[0]) == {"dsr_date": TODAY.isoformat(), "task": "102", "do": PAGE_OPEN}
-    assert _params(buttons[1])["task"] == "103"
+    assert [b["text"] for b in buttons] == ["Previous", "Go to first unreported task"]
+    assert _params(buttons[1]) == {"dsr_date": TODAY.isoformat(), "task": "102", "do": PAGE_OPEN}
+    assert _params(buttons[0])["task"] == "103"
 
 
 def test_summary_when_everything_is_reported_and_when_there_are_no_tasks():
     done = build_dsr_summary_card(employee_name="Asha", dsr_date=TODAY, total=2, saved_count=2, missing=[],
                                   last_task_id=2)
-    assert "2 of 2 tasks saved" in _all_text(done) and [b["text"] for b in _buttons(done)] == ["Back"]
+    assert "2 of 2 tasks saved" in _all_text(done) and [b["text"] for b in _buttons(done)] == ["Previous"]
     empty = build_dsr_summary_card(employee_name="Asha", dsr_date=TODAY, total=0, saved_count=0, missing=[],
                                    last_task_id=None)
     assert "no open tasks" in _all_text(empty) and _buttons(empty) == []
@@ -246,7 +277,7 @@ def _shown_task(card):
     for w in _widgets(card):
         label = w.get("decoratedText", {}).get("topLabel", "")
         if label.startswith("#"):
-            return int(label[1:])
+            return int(label[1:].split()[0])
     return None
 
 
@@ -460,3 +491,172 @@ async def _many(statuses, project_ids=None, assignee_id=None):
     return [WorkPackage(id=500 + i, subject=f"Task {i}", status_name="In progress", status_id=7,
                         status_is_closed=False, assignee_id=OP_USER, start_date=date(2026, 12, 1),
                         due_date=date(2026, 12, 12)) for i in range(40)]
+
+
+# ---- Due date, Reassign and + Add task: short buttons that open their own card -------------------------
+
+def _dates_click(wp, do, *, start="", due=""):
+    event = _click(wp, do)
+    event["common"]["formInputs"].update({
+        f"start_{wp}": {"dateInput": {"msSinceEpoch": start}} if start else {},
+        f"due_{wp}": {"dateInput": {"msSinceEpoch": due}} if due else {}})
+    return event
+
+
+@pytestmark_db
+def test_due_date_opens_the_dates_card_and_back_returns_to_the_task(chat):
+    reply = chat.send(_click(101, "due"))
+    assert reply["actionResponse"] == {"type": "UPDATE_MESSAGE"}
+    assert "Due date" in _all_text(reply) and _shown_task(reply) == 101
+    assert [b["text"] for b in _all_buttons(reply)] == ["Back", "Set dates"]
+    assert any("dateTimePicker" in w for w in _widgets(reply))
+    back = chat.send(_click(101, PAGE_OPEN))
+    assert "Task 1 of 3" in _all_text(back) and [b["text"] for b in _buttons(back)] == ["Next", "Save"]
+
+
+@pytestmark_db
+def test_opening_due_date_stores_what_was_typed_first(chat):
+    chat.send(_click(101, "due", hours="1", work="started"))
+    assert [e.work_package_id for e in chat.entries()] == [101]
+
+
+@pytestmark_db
+def test_opening_due_date_with_text_but_no_hours_stays_on_the_task(chat):
+    reply = chat.send(_click(101, "due", work="half typed"))
+    assert "Not saved" in _all_text(reply) and "Update" not in _all_text(reply)
+    assert [b["text"] for b in _buttons(reply)] == ["Next", "Save"]
+    assert _boxes(reply)[work_field(101)]["value"] == "half typed"
+
+
+@pytestmark_db
+def test_set_dates_with_nothing_changed_goes_back_to_the_task_and_says_so(chat):
+    reply = chat.send(_dates_click(101, "dates"))
+    assert "No date was changed." in _all_text(reply) and "Task 1 of 3" in _all_text(reply)
+
+
+# ---- Completed %, and everything going to OpenProject at once ----------------------------------------
+
+def _pct_click(wp, do, *, hours="", work="", percent="", remaining_percent=""):
+    event = _click(wp, do, hours=hours, work=work)
+    event["common"]["formInputs"].update({
+        f"pct_{wp}": {"stringInputs": {"value": [percent]}},
+        f"rempct_{wp}": {"stringInputs": {"value": [remaining_percent]}}})
+    return event
+
+
+class LiveOpenProject(FakeOpenProject):
+    """The fake plus the calls a live push makes. Records what it was asked to write."""
+
+    def __init__(self):
+        super().__init__()
+        self.time_entries: list[dict] = []
+        self.progress: list[dict] = []
+
+    async def find_time_entry_candidates(self, *, work_package_id, user_id, spent_on):
+        return []
+
+    async def create_time_entry(self, payload):
+        self.time_entries.append(payload)
+        return 900 + len(self.time_entries)
+
+    async def get_work_package(self, wp_id, statuses=None):
+        detail = await super().get_work_package(wp_id, statuses)
+        return None if detail is None else replace(detail, spent_hours=Decimal(2))
+
+    async def update_work_package_progress(self, wp_id, *, lock_version, estimated_time, remaining_time,
+                                           percentage_done, description=None, status_id=None):
+        self.progress.append({"percent": percentage_done, "work": estimated_time, "remaining": remaining_time,
+                              "status": status_id})
+
+
+LIVE = {"dry_run": False, "allow_external_writes": True, "dsr_go_live_date": date(2026, 1, 1),
+        "openproject_time_activity_id": 4}
+
+
+@pytest.mark.parametrize("done, left, expected", [("60", "", 60), ("60%", "", 60), ("", "25", 75), ("0", "", 0),
+                                                  ("75", "25", 75), ("", "", None)])
+def test_completed_percent_is_read_and_remaining_percent_fills_in_for_it(done, left, expected):
+    from daily_task_bot.domain.chat_cards import percent_from_inputs
+    inputs = {"pct_1": {"stringInputs": {"value": [done]}}, "rempct_1": {"stringInputs": {"value": [left]}}}
+    assert percent_from_inputs(inputs, 1) == (expected, None)
+
+
+@pytest.mark.parametrize("done, left", [("101", ""), ("abc", ""), ("12.5", ""), ("", "-1"), ("60", "50")])
+def test_a_percent_that_is_not_usable_is_an_error_naming_the_task(done, left):
+    from daily_task_bot.domain.chat_cards import percent_from_inputs
+    inputs = {"pct_7": {"stringInputs": {"value": [done]}}, "rempct_7": {"stringInputs": {"value": [left]}}}
+    value, error = percent_from_inputs(inputs, 7)
+    assert value is None and "#7" in error
+
+
+@pytestmark_db
+def test_the_percent_is_saved_with_the_task_and_comes_back_in_both_boxes(chat):
+    reply = chat.send(_pct_click(101, PAGE_SAVE, hours="1", work="done", percent="60"))
+    assert "Saved #101" in _all_text(reply)
+    assert chat.entries()[0].percent_complete == 60
+    boxes = _boxes(reply)
+    assert boxes["pct_101"]["value"] == "60" and boxes["rempct_101"]["value"] == "40"
+
+
+@pytestmark_db
+def test_a_bad_percent_is_refused_and_keeps_what_was_typed(chat):
+    reply = chat.send(_pct_click(101, PAGE_SAVE, hours="1", work="done", percent="150"))
+    assert "Not saved" in _all_text(reply) and "#101" in _all_text(reply) and chat.entries() == []
+    assert _boxes(reply)[hours_field(101)]["value"] == "1"
+
+
+@pytestmark_db
+def test_save_sends_the_hours_the_description_and_the_percent_to_openproject_at_once(chat):
+    chat.op = LiveOpenProject()
+    reply = chat.send(_pct_click(101, PAGE_SAVE, hours="1.5", work="Wrote the export", percent="60"),
+                      **LIVE)
+    [entry] = chat.op.time_entries
+    assert entry["hours"] == "PT1H30M" and "Wrote the export" in entry["comment"]["raw"]
+    assert chat.op.progress == [{"percent": 60, "work": None, "remaining": None, "status": None}]
+    text = _all_text(reply)
+    assert "time logged with your description" in text and "progress" in text
+
+
+# ---- a due date is required before hours are saved ---------------------------------------------------
+
+class NoDueOpenProject(FakeOpenProject):
+    """Task 101 has no due date; the others do."""
+
+    async def get_open_work_packages(self, statuses, project_ids=None, assignee_id=None):
+        return [w.model_copy(update={"due_date": None}) if w.id == 101 else w
+                for w in await super().get_open_work_packages(statuses, project_ids, assignee_id)]
+
+    async def get_work_package(self, wp_id, statuses=None):
+        detail = await super().get_work_package(wp_id, statuses)
+        return replace(detail, due_date=None) if detail is not None and wp_id == 101 else detail
+
+
+@pytestmark_db
+def test_hours_on_a_task_with_no_due_date_are_refused_until_one_is_set(chat):
+    chat.op = NoDueOpenProject()
+    reply = chat.send(_click(101, PAGE_SAVE, hours="1", work="done"))
+    text = _all_text(reply)
+    assert "#101 has no due date" in text and "Due date button" in text and "DUE 101" in text
+    assert chat.entries() == []
+    assert _boxes(reply)[hours_field(101)]["value"] == "1"  # what was typed is kept
+
+
+@pytestmark_db
+def test_other_tasks_with_a_due_date_are_unaffected(chat):
+    chat.op = NoDueOpenProject()
+    chat.send(_click(102, PAGE_SAVE, hours="1", work="done"))
+    assert [e.work_package_id for e in chat.entries()] == [102]
+
+
+@pytestmark_db
+def test_the_rule_can_be_switched_off(chat):
+    chat.op = NoDueOpenProject()
+    chat.send(_click(101, PAGE_SAVE, hours="1", work="done"), require_due_date=False)
+    assert [e.work_package_id for e in chat.entries()] == [101]
+
+
+@pytestmark_db
+def test_the_update_command_refuses_a_task_with_no_due_date_too(chat):
+    chat.op = NoDueOpenProject()
+    reply = chat.send(_message("UPDATE 101 2 fixed it"))
+    assert "no due date" in json.dumps(reply) and chat.entries() == []

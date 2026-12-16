@@ -188,6 +188,7 @@ def progress_fingerprint(entry) -> dict[str, Any]:
         "workPackageId": entry.work_package_id,
         "statusId": entry.new_status_id,
         "remainingHours": None if entry.remaining_hours is None else str(entry.remaining_hours),
+        "percentComplete": getattr(entry, "percent_complete", None),
         "workDone": entry.work_done,
     }
 

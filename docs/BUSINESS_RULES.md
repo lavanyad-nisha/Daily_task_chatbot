@@ -168,9 +168,21 @@ and no migration: every task is saved through the same path as the long form.
 - **Which card opens:** `DSR` and the 18:00 reminder open at the **first task not reported yet** (the list is
   in the usual order: client, overdue, due soon, no due date). When every task is reported, or there are none,
   they open the summary card.
-- **Each card** shows "Task 3 of 10 · 2 saved", the project, the task, a link to OpenProject, the five boxes
-  (hours, work done, remaining hours, remaining work note, status) and the folded **Due** row. Boxes are filled
-  with what is already saved for today.
+- **The standard task layout** (the DSR page card, the `UPDATE [task]` form and the long form all use it):
+  "Task 3 of 10 · 2 saved", one line with the project, task number, title and status (with a small **Open**
+  button for OpenProject), then
+  row 1: **Hours worked** | **Pending hours** (the remaining-hours box);
+  row 2: **Completed %** | **Remaining %** (optional);
+  row 3: **Description** (the work done; there is no second note box) | **Status**.
+  Two boxes share a row with a small gap, so a dropdown is half width. Dropdown items are cut at 36 characters.
+  Boxes are filled with what is already saved for today.
+- **The foot of every card** has the same two rows, in the same place: first the short buttons **Due date**,
+  **Reassign** and **+ Add task** on the left, then **Previous, Next (or Finish), Save** in the right-hand corner,
+  Save (the main button) last. Each short button appears only when it can work (Reassign needs the feature and
+  people to pick; + Add task needs the add-task switch). The summary card has + Add task and, in the corner,
+  Previous and "Go to first unreported task". The small cards (dates, reassign, add a task) put their buttons in the
+  same corner, main button last. Each of the three opens its own small card in place of this one; what was
+  typed on the task is stored first, as Next does (and if that is refused, you stay on the task with the reason).
 - **Save** stores this task at once and stays on the card, which then says "✓ Saved #N" (plus the status or
   date change sent to OpenProject). No new chat message is posted: the card is replaced in place.
 - **Next / Back** store what was typed on the card, then show the next or previous task. Nothing typed means
@@ -186,6 +198,45 @@ and no migration: every task is saved through the same path as the long form.
   the bot says so and moves to the first task not reported yet.
 - The buttons are all one action (`dsr_page`) in `api/addon.py`'s `KNOWN_ACTIONS`; the card is replaced with
   `updateMessageAction`. This was tested offline only: check it once in a real Chat window after deploy.
+
+## A due date is required
+
+- **DSR:** hours are not saved on a task that has no due date in OpenProject. The reply says "#N has no due date.
+  Set one first (the Due date button, or type DUE N), then save the hours", and what was typed stays in the boxes.
+  A due date picked in the same submission (the long form) counts. This applies to the page Save / Next / Previous /
+  Finish, the long form, `UPDATE [task] [hours] [work]` and the Update form. A status-only change is not blocked.
+  `DTB_REQUIRE_DUE_DATE=false` switches the rule off.
+- **OpenProject:** a task added from Chat always has a start date (today) and a due date. The Add a task card has a
+  **Due date (required)** picker that starts on today; a blank date, or a date before today, is refused and nothing is
+  created. The bot never clears a date, so a task cannot lose its due date through Chat.
+
+## Everything goes to OpenProject at once
+
+When someone presses Save (or Next, Previous, Finish, UPDATE, STATUS, or submits the long form) and live writes
+are on, the bot sends that task to OpenProject straight away instead of waiting for the five-minute pass: first the
+**time entry** (the hours, with the description as the time entry's **Comment**), then the **status**, then the
+**progress** (see below). The reply says what went out, for example "Updated in OpenProject: #3358 time logged with
+your description." It uses the same records and checks as the scheduled sync, so nothing is sent twice and a record
+that cannot go yet (OpenProject down, task closed, no permission) stays queued and the scheduled pass keeps trying.
+**Two writes per task:** the time entry is its own OpenProject object, so it needs its own request (a POST).
+The status, % Complete, Work and Remaining work go together in **one** PATCH of the work package. If OpenProject
+rejects that combined request, each part is retried on its own so one cannot hold back the other; if the status
+is refused or there is no progress to write, the other part goes alone. The five-minute background pass
+(`DTB_BACKGROUND_SYNC_INTERVAL_SECONDS`, default 300) is now only the retry net for what could not go at once.
+Only DSRs on or after the go-live date have records, as before. The description is the time entry comment; it is
+written to the work package's own Description only in the completed case described below. The bot adds no
+comment to the work package's Activity tab: that would be a new kind of write.
+
+## Completed % and Remaining %
+
+The Completed % box is what is written to OpenProject's **% Complete**. Remaining % is optional: alone it means
+Completed % = 100 minus it; with both they must add up to 100. A whole number from 0 to 100, "60" or "60%".
+
+- With Completed % typed and no Pending hours, only % Complete is written (Work and Remaining work are left alone).
+- With both, Work and Remaining work are written as below and % Complete is the typed percent, not the one worked
+  out from the hours.
+- Nothing typed: % Complete is worked out from the hours, as before.
+- A completed status (Closed, Tested, Resolved, Passed) always means 100 %, whatever was typed.
 
 ## Progress fields (Work, Remaining work, % Complete, Description)
 
@@ -227,9 +278,9 @@ writes and `DTB_DSR_FORM_STYLE=pages`; the old long form has no Reassign row.
   with **only** the task, the dropdown and the Reassign button, not the DSR form. Success replaces that card with
   "✓ #N reassigned to <name>"; a refusal keeps the card with the reason above it. Private chat only. It works
   whatever `DTB_DSR_FORM_STYLE` is, and says "switched off" when the feature or live writes are off.
-- Each DSR task card also has a small folded **Reassign** row under the Due row: a dropdown "Give this task to" and a
-  **Reassign** button. Only that button acts; Save, Next and Back ignore the dropdown, and what was typed on the
-  card is not saved by Reassign.
+- Each DSR task card has a short **Reassign** button in the row at the foot. It opens a card with the task, the
+  dropdown "Give this task to", **Reassign** and **Back**. Only the Reassign button on that card gives the task away;
+  a refusal keeps that card with the reason above it.
 - **Who is in the dropdown:** the people OpenProject allows as assignee of that task
   (`GET /api/v3/work_packages/{id}/available_assignees`: members of its project who can be assigned), active
   users only, except the employee. OpenProject refuses anyone else, so offering them would only fail.
@@ -264,9 +315,12 @@ approval and is **off until `DTB_CREATE_TASKS_ENABLED=true`** (default false). I
   when it was opened from there.
 - **The card:** Project (dropdown), Type (Task, Bug or User story; Task is the default), Task title, Description
   (optional), and optional **Hours worked today** and **Work done**. Create task saves it.
-- **Projects offered:** only the projects the employee is a member of in OpenProject (read from
-  `GET /api/v3/memberships` filtered to that user), shown as "name (parent)". Nothing can be created in any other
-  project: membership is read again when Create is pressed. A project that does not use the chosen type is refused.
+- **Projects offered:** only the **sub-projects** the employee is a member of in OpenProject (read from
+  `GET /api/v3/memberships` filtered to that user), shown as "Main project › Sub-project" and sorted by main project,
+  so the main project is there for reference. A main project (level 1, no parent) is never listed, and a main
+  project posted by hand is refused: tasks are created in sub-projects only. (A Chat dropdown cannot show a
+  greyed-out heading, so the main project appears in each label instead of as a separate unclickable line.) Nothing
+  can be created in any other project: membership is read again when Create is pressed. A project that does not use the chosen type is refused.
   The bot never creates projects, so work for a project that does not exist yet (for example "L&T phase 2") needs
   that project made in OpenProject, with the employees added, by someone with permission.
 - **What is created:** the title, the type, the description (plus "Added from Chat by <name>."), the employee as
@@ -295,7 +349,11 @@ Needs the TL's approval: it widens the write rule from status and progress field
   task, the start and end date pickers and **Set**, not the DSR form. Set sends the dates to OpenProject at once
   and redraws that card in place with the new dates and the result above them (no separate message). Private chat
   only; a task with no dates shows empty pickers.
-- Under every task on the DSR form there is a small folded **Due** row (its title shows the current end date,
+- On the one-task-per-card DSR the **Due date** button (foot of the card) opens a card with the start and end
+  pickers side by side, **Set dates** and **Back**. Set dates sends the change to OpenProject at once and returns
+  to the task with the result above it ("No date was changed." when nothing was picked). The rest of this section
+  describes the long form (`DTB_DSR_FORM_STYLE=single`) and the `UPDATE [task]` form, which keep the folded row.
+- Under every task on the long DSR form there is a small folded **Due** row (its title shows the current end date,
   for example "Due · 15 Dec"). Opened, it shows the **start date on the left and the end date on the right**,
   each set to what the task has now (blank when it has none). The `UPDATE [task]` form has the same row.
 - Picking a different date changes it; leaving a date alone changes nothing. A date cannot be cleared from Chat.

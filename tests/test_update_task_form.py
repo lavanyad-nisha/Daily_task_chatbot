@@ -15,6 +15,7 @@ from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from cardutil import flat_widgets
 from daily_task_bot.clients.openproject import Status, WorkPackageDetail
 from daily_task_bot.config import Settings, get_settings
 from daily_task_bot.db.engine import assert_test_database, make_engine
@@ -67,7 +68,7 @@ def test_update_with_a_non_number_task_is_refused():
 # ---- the form card (pure) -------------------------------------------------------------------
 
 def _inputs(card):
-    widgets = [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    widgets = flat_widgets(card)
     return {w["textInput"]["name"]: w["textInput"] for w in widgets if "textInput" in w}, widgets
 
 
@@ -76,7 +77,8 @@ def test_task_form_has_the_four_boxes_for_that_task_only():
     card = build_task_form_card(employee_name="Asha", dsr_date=TODAY, task=task,
                                 status_choices=[StatusChoice(7, "In progress")])
     boxes, widgets = _inputs(card)
-    assert set(boxes) == {hours_field(2232), work_field(2232), remaining_field(2232), remaining_hours_field(2232)}
+    assert set(boxes) == {hours_field(2232), work_field(2232), remaining_hours_field(2232), "pct_2232",
+                          "rempct_2232"}
     assert any(w.get("selectionInput", {}).get("name") == status_field(2232) for w in widgets)
     save = widgets[-1]["buttonList"]["buttons"][0]["onClick"]["action"]
     assert save["function"] == SUBMIT_FUNCTION
@@ -91,7 +93,7 @@ def test_task_form_is_prefilled_with_what_is_saved():
     boxes, widgets = _inputs(card)
     assert boxes[hours_field(2232)]["value"] == "2"
     assert boxes[work_field(2232)]["value"] == "done"
-    assert "value" not in boxes[remaining_field(2232)]
+    assert "value" not in boxes[remaining_hours_field(2232)]
     status = next(w["selectionInput"] for w in widgets if "selectionInput" in w)
     assert next(i["value"] for i in status["items"] if i["selected"]) == "10"
     assert NO_CHANGE != "10"
@@ -119,9 +121,9 @@ class FakeOpenProject:
                                  start_date=date(2026, 11, 20), due_date=date(2026, 11, 28))
 
 
-def _settings():
+def _settings(**kw):
     return Settings(_env_file=None, pilot_chat_user_ids=[CHAT_USER], dsr_status_choices=[7, 10],
-                    timezone="Asia/Kolkata")
+                    timezone="Asia/Kolkata", **kw)
 
 
 def _message(text):
@@ -277,10 +279,14 @@ class FakeWithUndated(FakeOpenProject):
 
 
 @pytestmark_db
-def test_update_by_id_works_for_an_open_task_with_no_dates(session):
+def test_update_by_id_finds_an_open_task_with_no_dates_but_hours_need_a_due_date(session):
     op = FakeWithUndated()
+    refused = asyncio.run(handle_chat_event(_message("UPDATE 3102 1.5 diagram"), session=session, op_client=op,
+                                            settings=_settings(), now=NOW))
+    assert "no due date" in refused["text"]  # a due date is required before hours are saved
+    assert session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 3102)) is None
     asyncio.run(handle_chat_event(_message("UPDATE 3102 1.5 diagram"), session=session, op_client=op,
-                                  settings=_settings(), now=NOW))
+                                  settings=_settings(require_due_date=False), now=NOW))
     entry = session.scalar(select(DsrEntry).where(DsrEntry.work_package_id == 3102))
     assert entry is not None and entry.hours_spent == 1.5
     card = asyncio.run(handle_chat_event(_message("UPDATE 3102"), session=session, op_client=op,

@@ -46,6 +46,7 @@ class EntryInput:
     remaining_work: str | None = None
     new_status_id: int | None = None
     remaining_hours: Decimal | None = None  # hours left on the task; written to OpenProject's Remaining work
+    percent_complete: int | None = None  # Completed %, written to OpenProject's % Complete
 
 
 def validate_entries(entries: list[EntryInput], allowed_status_ids: frozenset[int] = frozenset()) -> None:
@@ -69,6 +70,8 @@ def validate_entries(entries: list[EntryInput], allowed_status_ids: frozenset[in
         if e.remaining_hours is not None and not Decimal("0") <= e.remaining_hours <= MAX_REMAINING_HOURS:
             raise DsrValidationError(
                 f"remaining hours for work package {e.work_package_id} must be between 0 and {MAX_REMAINING_HOURS}")
+        if e.percent_complete is not None and not 0 <= e.percent_complete <= 100:
+            raise DsrValidationError(f"completed percent for work package {e.work_package_id} must be 0 to 100")
         if e.new_status_id is not None and e.new_status_id not in allowed_status_ids:
             raise DsrValidationError(
                 f"status {e.new_status_id} is not an allowed choice; status updates are "
@@ -120,6 +123,7 @@ def create_draft(
             remaining_work=(e.remaining_work or None),
             new_status_id=e.new_status_id,
             remaining_hours=e.remaining_hours,
+            percent_complete=e.percent_complete,
         ))
     session.flush()
     return submission

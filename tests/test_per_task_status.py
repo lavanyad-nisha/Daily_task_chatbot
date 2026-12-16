@@ -3,6 +3,7 @@
 import asyncio
 from datetime import date
 
+from cardutil import flat_widgets
 from daily_task_bot.domain.chat_cards import (
     CardTask,
     StatusChoice,
@@ -18,7 +19,7 @@ TASK_STATUSES = (1, 7, 12, 13, 14)  # a Task: New, In progress, Closed, On hold,
 
 
 def _options(card, wp):
-    widgets = [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    widgets = flat_widgets(card)
     box = next(w["selectionInput"] for w in widgets if w.get("selectionInput", {}).get("name") == f"status_{wp}")
     return [item["text"] for item in box["items"]]
 
@@ -62,6 +63,6 @@ def test_allowed_statuses_are_read_per_task_and_a_failure_falls_back():
 def test_the_update_form_names_the_project():
     task = CardTask(1, "A task", "New", None, "NO_DUE", "GPL", "Phase 2", status_ids=TASK_STATUSES)
     card = build_task_form_card(employee_name="Asha", dsr_date=DAY, task=task, status_choices=APPROVED)
-    widgets = [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    widgets = flat_widgets(card)
     project = next(w["decoratedText"] for w in widgets if w.get("decoratedText", {}).get("topLabel") == "Project")
     assert project["text"] == "GPL › Phase 2"

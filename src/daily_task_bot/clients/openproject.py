@@ -335,21 +335,26 @@ class OpenProjectClient:
         await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
 
     async def update_work_package_progress(
-        self, work_package_id: int, *, lock_version: int, estimated_time: str, remaining_time: str,
-        percentage_done: int, description: str | None = None,
+        self, work_package_id: int, *, lock_version: int, estimated_time: str | None, remaining_time: str | None,
+        percentage_done: int, description: str | None = None, status_id: int | None = None,
     ) -> None:
-        """PATCH the progress fields of one work package: Work, Remaining work, % Complete and, when given,
-        the Description. The body carries only the lock version and these fields."""
+        """PATCH the progress fields of one work package: Work, Remaining work (each only when given),
+        % Complete and, when given, the Description and the status (so a status change and the progress go in
+        one request). The body carries only the lock version and these fields."""
         if not self._writes_enabled:
             raise WritesDisabledError("writes are disabled for this client; no request was sent")
         body: dict[str, Any] = {
             "lockVersion": lock_version,
-            "estimatedTime": estimated_time,
-            "remainingTime": remaining_time,
             "percentageDone": percentage_done,
         }
+        if estimated_time is not None:
+            body["estimatedTime"] = estimated_time
+        if remaining_time is not None:
+            body["remainingTime"] = remaining_time
         if description is not None:
             body["description"] = {"raw": description}
+        if status_id is not None:
+            body["_links"] = {"status": {"href": f"/api/v3/statuses/{status_id}"}}
         await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
 
     async def update_work_package_dates(self, work_package_id: int, *, lock_version: int,

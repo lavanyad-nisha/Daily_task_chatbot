@@ -63,6 +63,21 @@ def test_zero_remaining_hours_means_done():
     assert progress_values(spent_hours=D(3), remaining_hours=D(0), completed=False).percent == 100
 
 
+def test_a_typed_percent_is_the_percent_written():
+    v = progress_values(spent_hours=D(3), remaining_hours=D(1), completed=False, percent=40)
+    assert (v.work_hours, v.remaining_hours, v.percent) == (D(4), D(1), 40)  # not the 75 the hours would give
+
+
+def test_a_typed_percent_alone_writes_only_the_percent():
+    v = progress_values(spent_hours=D(3), remaining_hours=None, completed=False, percent=60)
+    assert (v.work_hours, v.remaining_hours, v.percent) == (None, None, 60)
+    assert progress_values(spent_hours=D(3), remaining_hours=None, completed=False, percent=0).percent == 0
+
+
+def test_a_completed_status_is_100_whatever_percent_was_typed():
+    assert progress_values(spent_hours=D(3), remaining_hours=None, completed=True, percent=40).percent == 100
+
+
 def test_description_only_for_a_completed_task_with_an_empty_description():
     assert description_for_completion("", "Built the env", True) == "Built the env"
     assert description_for_completion(None, " Built the env ", True) == "Built the env"
@@ -116,9 +131,12 @@ class FakeOpenProject:
         self.wp = replace(self.wp, status_id=status_id)
 
     async def update_work_package_progress(self, work_package_id, *, lock_version, estimated_time,
-                                           remaining_time, percentage_done, description=None):
+                                           remaining_time, percentage_done, description=None, status_id=None):
         self.progress.append({"lock": lock_version, "work": estimated_time, "remaining": remaining_time,
                               "percent": percentage_done, "description": description})
+        if status_id is not None:  # the status rode along in the same request
+            self.status_updates.append(status_id)
+            self.wp = replace(self.wp, status_id=status_id)
 
 
 @pytest.fixture
@@ -134,7 +152,7 @@ def factory():
     eng.dispose()
 
 
-def seed(factory, *, status=None, remaining=None):
+def seed(factory, *, status=None, remaining=None, percent=None):
     with factory() as s:
         emp = Employee(name="Test", email=f"p-{uuid.uuid4().hex[:8]}@example.com",
                        openproject_user_id=OP_USER, is_active=True)
@@ -146,7 +164,7 @@ def seed(factory, *, status=None, remaining=None):
         s.flush()
         entry = DsrEntry(submission_id=sub.id, work_package_id=WP, hours_spent=D(3),
                          work_done="Set up the build environment", new_status_id=status,
-                         remaining_hours=remaining)
+                         remaining_hours=remaining, percent_complete=percent)
         s.add(entry)
         s.commit()
         n = enqueue_for_submission(s, s.get(DsrSubmission, sub.id), go_live=date(2026, 1, 1))
@@ -298,3 +316,121 @@ def test_remaining_hours_above_the_estimate_go_to_review(factory):
     op.wp = replace(op.wp, estimated_hours=D(8))
     run(factory, op)
     assert op.progress == [] and record(factory, entry_id).status == "needs_review"
+
+
+@needs_db
+def test_a_typed_percent_alone_sets_only_percent_complete_in_openproject(factory):
+    entry_id, n = seed(factory, percent=60)
+    assert n >= 2  # the time entry and a progress record
+    op = FakeOpenProject(spent=D(3))
+    run(factory, op)
+    assert op.progress == [{"lock": 4, "work": None, "remaining": None, "percent": 60, "description": None}]
+    assert record(factory, entry_id).status == "sent"
+
+
+@needs_db
+def test_a_typed_percent_beats_the_one_worked_out_from_the_hours(factory):
+    seed(factory, remaining=D(1), percent=40)
+    op = FakeOpenProject(spent=D(3))
+    run(factory, op)
+    assert op.progress == [{"lock": 4, "work": "PT4H0M", "remaining": "PT1H0M", "percent": 40,
+                            "description": None}]
+
+
+# ---- sent at once, not on the next pass of the background loop ---------------------------------
+
+@needs_db
+def test_push_entry_now_sends_the_time_entry_with_the_description_and_the_progress(factory):
+    from daily_task_bot.services.openproject_time_sync import push_entry_now
+    entry_id, _ = seed(factory, percent=55)
+
+    class Op(FakeOpenProject):
+        def __init__(self):
+            super().__init__(spent=D(3))
+            self.time_entries: list[dict] = []
+
+        async def create_time_entry(self, payload):
+            self.time_entries.append(payload)
+            return 901
+
+    op = Op()
+
+    async def go():
+        with factory() as s:
+            entry = s.get(DsrEntry, entry_id)
+            statuses = await op.get_statuses()
+            results = await push_entry_now(s, entry=entry, client=op, statuses=statuses,
+                                           status_choices=CHOICES, time_activity_id=4, now=NOW)
+            s.commit()
+            return results
+
+    results = asyncio.run(go())
+    assert [(r.target, r.action) for r in results] == [("openproject_time", "posted"),
+                                                       ("openproject_progress", "updated")]
+    [payload] = op.time_entries
+    assert "Set up the build environment" in payload["comment"]["raw"]  # the description is the comment
+    assert op.progress[0]["percent"] == 55
+    # a second push finds everything sent and posts nothing again
+    assert asyncio.run(go()) == [] and len(op.time_entries) == 1
+
+
+# ---- status and progress in one request ---------------------------------------------------------
+
+def _push(factory, op, entry_id):
+    from daily_task_bot.services.openproject_time_sync import push_entry_now
+
+    async def go():
+        with factory() as s:
+            entry = s.get(DsrEntry, entry_id)
+            results = await push_entry_now(s, entry=entry, client=op, statuses=await op.get_statuses(),
+                                           status_choices=CHOICES, time_activity_id=4, now=NOW)
+            s.commit()
+            return results
+    return asyncio.run(go())
+
+
+@needs_db
+def test_status_and_progress_go_out_in_one_patch(factory):
+    entry_id, _ = seed(factory, status=TESTED, remaining=D(1))
+    op = FakeOpenProject(spent=D(3), description="")
+    results = _push(factory, op, entry_id)
+    assert [(r.target, r.action) for r in results] == [
+        ("openproject_time", "posted"), ("openproject_status", "updated"), ("openproject_progress", "updated")]
+    assert len(op.progress) == 1 and op.status_updates == [TESTED]  # the status rode in the progress request
+    assert op.progress[0]["percent"] == 100  # Tested is a completed status
+    assert record(factory, entry_id).status == "sent" and record(factory, entry_id, "openproject_status").status == "sent"
+
+
+@needs_db
+def test_a_status_the_workflow_does_not_allow_does_not_hold_back_the_progress(factory):
+    entry_id, _ = seed(factory, status=IN_PROGRESS, remaining=D(1), percent=30)
+
+    class Op(FakeOpenProject):
+        async def get_allowed_status_ids(self, work_package_id, *, lock_version):
+            return {CLOSED}  # In progress is not allowed for this task
+
+    op = Op(spent=D(3))
+    _push(factory, op, entry_id)
+    assert record(factory, entry_id, "openproject_status").status == "failed_permanent"
+    assert [p["percent"] for p in op.progress] == [30] and op.status_updates == []  # progress alone, no status
+
+
+@needs_db
+def test_if_openproject_rejects_the_combined_request_each_part_is_tried_on_its_own(factory):
+    from daily_task_bot.clients.openproject import OpenProjectHttpError
+    entry_id, _ = seed(factory, status=IN_PROGRESS, percent=30)
+
+    class Op(FakeOpenProject):
+        async def update_work_package_progress(self, *a, status_id=None, **kw):
+            if status_id is not None:
+                raise OpenProjectHttpError(422, None, "combined refused")
+            await super().update_work_package_progress(*a, **kw)
+
+        async def update_work_package_status(self, work_package_id, *, lock_version, status_id):
+            self.status_updates.append(status_id)
+
+    op = Op(spent=D(3))
+    _push(factory, op, entry_id)
+    assert op.status_updates == [IN_PROGRESS] and [p["percent"] for p in op.progress] == [30]
+    assert record(factory, entry_id, "openproject_status").status == "sent"
+    assert record(factory, entry_id).status == "sent"

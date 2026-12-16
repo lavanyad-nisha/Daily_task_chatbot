@@ -64,6 +64,7 @@ class TaskChange:
     status_id: int | None = None
     remaining_work: str | None = None
     remaining_hours: Decimal | None = None
+    percent_complete: int | None = None
 
 
 def _todays_submission(session: Session, employee: Employee, day: date) -> DsrSubmission | None:
@@ -150,6 +151,8 @@ def apply_task_change(
         return "That status is not on the approved list. Use a status number from the approved choices."
     if change.remaining_hours is not None and not Decimal("0") <= change.remaining_hours <= MAX_REMAINING_HOURS:
         return f"Nothing was saved: remaining hours must be between 0 and {MAX_REMAINING_HOURS}."
+    if change.percent_complete is not None and not 0 <= change.percent_complete <= 100:
+        return "Nothing was saved: completed percent must be between 0 and 100."
 
     submission = _todays_submission(session, employee, today)
     if submission is None:
@@ -159,7 +162,8 @@ def apply_task_change(
             submission = create_draft(
                 session, employee_id=employee.id, dsr_date=today,
                 entries=[EntryInput(change.work_package_id, change.hours, change.work_done,
-                                    change.remaining_work, change.status_id, change.remaining_hours)],
+                                    change.remaining_work, change.status_id, change.remaining_hours,
+                                    change.percent_complete)],
                 allowed_status_ids=allowed_status_ids,
             )
             confirm_submission(session, submission.id, now=now, go_live=go_live)
@@ -193,14 +197,15 @@ def apply_task_change(
         entry = DsrEntry(submission_id=submission.id, work_package_id=change.work_package_id,
                          hours_spent=change.hours, work_done=change.work_done,
                          remaining_work=change.remaining_work, new_status_id=change.status_id,
-                         remaining_hours=change.remaining_hours)
+                         remaining_hours=change.remaining_hours, percent_complete=change.percent_complete)
         session.add(entry)
         session.flush()
         submission.entries.append(entry)
     else:
         status_changed = change.status_id is not None and change.status_id != entry.new_status_id
         remaining_changed = (change.remaining_hours is not None
-                             and change.remaining_hours != entry.remaining_hours)
+                             and change.remaining_hours != entry.remaining_hours) or (
+            change.percent_complete is not None and change.percent_complete != entry.percent_complete)
         if sent_time:
             for record in sent_time:
                 if record.hours is None:
@@ -217,6 +222,8 @@ def apply_task_change(
             entry.remaining_work = change.remaining_work
         if change.remaining_hours is not None:
             entry.remaining_hours = change.remaining_hours
+        if change.percent_complete is not None:
+            entry.percent_complete = change.percent_complete
         session.flush()
         if sent_time:
             if change.hours is not None:
@@ -289,6 +296,7 @@ def _unchanged(entry: DsrEntry, change: TaskChange) -> bool:
             and (change.work_done is None or change.work_done == entry.work_done)
             and (change.remaining_work is None or change.remaining_work == entry.remaining_work)
             and (change.remaining_hours is None or change.remaining_hours == entry.remaining_hours)
+            and (change.percent_complete is None or change.percent_complete == entry.percent_complete)
             and (change.status_id is None or change.status_id == entry.new_status_id))
 
 

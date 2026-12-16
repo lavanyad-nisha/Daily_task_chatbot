@@ -7,6 +7,7 @@ import httpx
 import pytest
 import respx
 
+from cardutil import flat_widgets
 from daily_task_bot.clients.openproject import (
     OpenProjectClient,
     OpenProjectHttpError,
@@ -99,11 +100,13 @@ def test_the_due_row_follows_its_own_task():
     tasks = [CardTask(1, "A", "New", date(2026, 12, 15), "DUE_SOON"), CardTask(2, "B", "New", None, "NO_DUE")]
     card = build_dsr_card(employee_name="Sam", dsr_date=date(2026, 12, 9), tasks=tasks,
                           status_choices=[StatusChoice(7, "In progress")])
-    names = [[w.get("textInput", {}).get("name") or w.get("dateTimePicker", {}).get("name")
-              or next(iter(w.get("columns", {}).get("columnItems", [{}])[0].get("widgets", [{}])[0]
-                           .get("dateTimePicker", {}).values()), None)
-              for w in s["widgets"]] for s in _sections(card)]
-    flat = [n for group in names for n in group if n]
+    flat = []  # the boxes and date pickers in the order they appear, columns read left to right
+    for section in _sections(card):
+        for w in section["widgets"]:
+            for inner in ([i for c in w["columns"]["columnItems"] for i in c["widgets"]] if "columns" in w else [w]):
+                name = (inner.get("textInput") or inner.get("dateTimePicker") or {}).get("name")
+                if name:
+                    flat.append(name)
     assert flat.index("hours_1") < flat.index("start_1") < flat.index("hours_2") < flat.index("start_2")
 
 
@@ -113,7 +116,7 @@ def test_the_update_form_for_one_task_has_the_due_row_and_the_save_button_last()
                                 status_choices=[StatusChoice(7, "In progress")])
     assert sorted(p["name"] for p in _pickers(card)) == ["due_5", "start_5"]
     last = _sections(card)[-1]["widgets"][0]
-    assert last["buttonList"]["buttons"][0]["text"] == "Save"
+    assert last["buttonList"]["buttons"][0]["text"] == "Save" and last["horizontalAlignment"] == "END"
 
 
 def test_the_form_tells_someone_with_saved_entries_that_they_are_filled_in():
