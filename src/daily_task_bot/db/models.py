@@ -40,7 +40,8 @@ from daily_task_bot.db.base import Base
 PLAN_STATUSES = ("pending", "sent", "failed", "skipped_leave", "skipped_holiday")
 SUBMISSION_STATUSES = ("draft", "confirmed", "superseded")
 SYNC_STATUSES = ("pending", "in_progress", "sent", "retry_wait", "failed_permanent", "needs_review")
-SYNC_TARGETS = ("openproject_time", "openproject_status", "openproject_progress", "jibble_time")
+SYNC_TARGETS = ("openproject_time", "openproject_status", "openproject_progress", "openproject_comment",
+                "jibble_time")
 ERROR_CLASSES = ("retryable", "permanent", "review")
 
 
@@ -243,6 +244,8 @@ class DsrEntry(Base):
     remaining_hours: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
     # Completed % the employee typed. When set, it is the % Complete written to OpenProject.
     percent_complete: Mapped[int | None] = mapped_column(SmallInteger)
+    # Proof link (or any text) the tester pasted for a failed test or a blocker. Posted to the task's comments.
+    proof_link: Mapped[str | None] = mapped_column(Text)
     # Optional status the employee chose for this task. Must be in the configured choice list.
     new_status_id: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(

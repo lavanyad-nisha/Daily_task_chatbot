@@ -88,9 +88,12 @@ async def _lines_for(session: Session, op_client: Any, employee: Employee, day, 
             lines.append(PreviewLine(entry.work_package_id, None, entry.hours_spent, entry.work_done,
                                      note="work package not visible in OpenProject"))
         else:
+            # The status the person chose today, else the one the task has now.
+            status_id = entry.new_status_id if entry.new_status_id is not None else detail.status_id
+            known = (statuses or {}).get(status_id)
             lines.append(PreviewLine(
                 entry.work_package_id, detail.project_id, entry.hours_spent, entry.work_done,
-                task_title=getattr(detail, "subject", None),
+                task_title=getattr(detail, "subject", None), status=known.name if known else None,
                 project=_heading(projects, detail.project_id, getattr(detail, "project_name", None))))
     return lines
 
@@ -116,7 +119,7 @@ def merge_status_changes(lines: list[PreviewLine], changes: list[Any],
               if line.work_package_id in by_task else line for line in lines]
     in_dsr = {line.work_package_id for line in lines}
     merged += [PreviewLine(change.work_package_id, change.project_id, Decimal(0), _change_text(change),
-                           external=True, task_title=change.subject,
+                           external=True, task_title=change.subject, status=change.to_status,
                            project=_heading(projects or [], change.project_id, change.project_name))
                for change in changes if change.work_package_id not in in_dsr]
     return merged

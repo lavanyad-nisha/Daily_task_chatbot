@@ -320,6 +320,7 @@ def prefill_for(session: Session, employee: Employee, today: date) -> dict[int, 
             "remaining": e.remaining_work,
             "remaining_hours": None if e.remaining_hours is None else _fmt_hours(e.remaining_hours),
             "percent": None if e.percent_complete is None else str(e.percent_complete),
+            "proof": e.proof_link,
             "status": str(e.new_status_id) if e.new_status_id is not None else None,
         }
         for e in submission.entries
@@ -740,7 +741,7 @@ async def _save_page_task(common: dict[str, Any], session: Session, op_client: A
     if not entries:
         typed = typed_values(inputs, wp_id)
         if any(typed[k] for k in ("work", "remaining", "remaining_hours", "percent", "remaining_percent",
-                                  "status")):
+                                  "proof", "status")):
             return False, ("Not saved: enter the hours worked to save this task. "
                            "Leave every box empty to skip it.")
         if not picked:
@@ -752,7 +753,7 @@ async def _save_page_task(common: dict[str, Any], session: Session, op_client: A
         changes = changed_rows(session, employee, today, [
             TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done, status_id=e.new_status_id,
                        remaining_work=e.remaining_work, remaining_hours=e.remaining_hours,
-                       percent_complete=e.percent_complete)
+                       percent_complete=e.percent_complete, proof_link=e.proof_link)
             for e in entries])
         problems = await _validate_tasks(op_client, employee, [c.work_package_id for c in changes], today,
                                         TaskRules.from_settings(settings),
@@ -952,6 +953,14 @@ def _result_line(result: Any, task: str, statuses: dict[int, Any], entry: DsrEnt
             return f"Saved. OpenProject was unavailable, so the hours for {task} will be retried automatically."
         if result.action in ("needs_review", "failed_permanent"):
             return f"Saved, but the hours for {task} need review before they reach OpenProject: {result.detail}"
+        return None
+    if kind == "openproject_comment":
+        if result.action in ("posted", "reused"):
+            return f"Updated in OpenProject: proof link added to the comments of {task}."
+        if result.action == "retry_wait":
+            return f"Saved. OpenProject was unavailable, so the proof link for {task} will be retried automatically."
+        if result.action in ("needs_review", "failed_permanent"):
+            return f"Saved, but the proof link for {task} did not reach OpenProject: {result.detail}"
         return None
     if kind == "openproject_progress":
         if result.action == "updated":
@@ -1540,7 +1549,8 @@ async def handle_chat_event(
         changes = changed_rows(session, employee, today, [
             TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done,
                        status_id=e.new_status_id, remaining_work=e.remaining_work,
-                       remaining_hours=e.remaining_hours, percent_complete=e.percent_complete)
+                       remaining_hours=e.remaining_hours, percent_complete=e.percent_complete,
+                       proof_link=e.proof_link)
             for e in parsed.entries])
         # Only rows that change are checked: a row saved earlier today and left as it was must not
         # block the new rows, even if that task was closed or reassigned since.

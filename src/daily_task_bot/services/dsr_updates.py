@@ -21,9 +21,13 @@ from sqlalchemy.orm import Session
 
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, ExternalSyncRecord
 from daily_task_bot.domain.sync_mapping import (
+    COMMENT_TARGET,
     MAX_HOURS,
+    MAX_PROOF_LENGTH,
     PROGRESS_TARGET,
     STATUS_TARGET,
+    comment_fingerprint,
+    openproject_comment_idempotency_key,
     openproject_time_idempotency_key,
     payload_hash,
     progress_fingerprint,
@@ -65,6 +69,7 @@ class TaskChange:
     remaining_work: str | None = None
     remaining_hours: Decimal | None = None
     percent_complete: int | None = None
+    proof_link: str | None = None
 
 
 def _todays_submission(session: Session, employee: Employee, day: date) -> DsrSubmission | None:
@@ -105,6 +110,8 @@ def _refresh_hashes(session: Session, submission: DsrSubmission, entry: DsrEntry
                 work_package_id=entry.work_package_id, status_id=entry.new_status_id))
         elif record.target == PROGRESS_TARGET:
             record.payload_hash = payload_hash(progress_fingerprint(entry))
+        elif record.target == COMMENT_TARGET:
+            record.payload_hash = payload_hash(comment_fingerprint(entry, record.revision))
         elif record.target == JIBBLE_TARGET:
             from daily_task_bot.domain.sync_mapping import jibble_fingerprint
             record.payload_hash = payload_hash(jibble_fingerprint(entry, submission))
@@ -134,6 +141,24 @@ def _sync_extra_hours(session: Session, employee: Employee, entry: DsrEntry,
     return True
 
 
+def _post_changed_link(session: Session, employee: Employee, entry: DsrEntry,
+                       records: list[ExternalSyncRecord]) -> None:
+    """The proof link changed after an earlier one was handled. A comment already on the task is never edited, so
+    the new link goes out as a further comment. A comment still waiting just picks up the new link."""
+    comments = [r for r in records if r.target == COMMENT_TARGET]
+    if any(r.status in ("pending", "retry_wait") for r in comments):
+        return
+    latest = max(comments, key=lambda r: r.revision, default=None)
+    if latest is not None and latest.status in REOPEN_FROM and latest.status != "sent":
+        _reopen(latest)
+        return
+    revision = 0 if latest is None else latest.revision + 1
+    session.add(ExternalSyncRecord(
+        dsr_entry_id=entry.id, employee_id=employee.id, target=COMMENT_TARGET, revision=revision,
+        idempotency_key=openproject_comment_idempotency_key(entry.id, revision),
+        payload_hash=payload_hash(comment_fingerprint(entry, revision)), status="pending"))
+
+
 def apply_task_change(
     session: Session,
     *,
@@ -153,6 +178,8 @@ def apply_task_change(
         return f"Nothing was saved: remaining hours must be between 0 and {MAX_REMAINING_HOURS}."
     if change.percent_complete is not None and not 0 <= change.percent_complete <= 100:
         return "Nothing was saved: completed percent must be between 0 and 100."
+    if change.proof_link is not None and len(change.proof_link.strip()) > MAX_PROOF_LENGTH:
+        return f"Nothing was saved: the proof link is too long (at most {MAX_PROOF_LENGTH} characters)."
 
     submission = _todays_submission(session, employee, today)
     if submission is None:
@@ -163,7 +190,7 @@ def apply_task_change(
                 session, employee_id=employee.id, dsr_date=today,
                 entries=[EntryInput(change.work_package_id, change.hours, change.work_done,
                                     change.remaining_work, change.status_id, change.remaining_hours,
-                                    change.percent_complete)],
+                                    change.percent_complete, change.proof_link)],
                 allowed_status_ids=allowed_status_ids,
             )
             confirm_submission(session, submission.id, now=now, go_live=go_live)
@@ -197,7 +224,8 @@ def apply_task_change(
         entry = DsrEntry(submission_id=submission.id, work_package_id=change.work_package_id,
                          hours_spent=change.hours, work_done=change.work_done,
                          remaining_work=change.remaining_work, new_status_id=change.status_id,
-                         remaining_hours=change.remaining_hours, percent_complete=change.percent_complete)
+                         remaining_hours=change.remaining_hours, percent_complete=change.percent_complete,
+                         proof_link=(change.proof_link or "").strip() or None)
         session.add(entry)
         session.flush()
         submission.entries.append(entry)
@@ -206,6 +234,8 @@ def apply_task_change(
         remaining_changed = (change.remaining_hours is not None
                              and change.remaining_hours != entry.remaining_hours) or (
             change.percent_complete is not None and change.percent_complete != entry.percent_complete)
+        link = (change.proof_link or "").strip()
+        link_changed = bool(link) and link != (entry.proof_link or "").strip()
         if sent_time:
             for record in sent_time:
                 if record.hours is None:
@@ -224,7 +254,11 @@ def apply_task_change(
             entry.remaining_hours = change.remaining_hours
         if change.percent_complete is not None:
             entry.percent_complete = change.percent_complete
+        if link_changed:
+            entry.proof_link = link
         session.flush()
+        if link_changed:
+            _post_changed_link(session, employee, entry, records)
         if sent_time:
             if change.hours is not None:
                 topped_up = _sync_extra_hours(session, employee, entry, time_records, extra_hours)
@@ -297,6 +331,8 @@ def _unchanged(entry: DsrEntry, change: TaskChange) -> bool:
             and (change.remaining_work is None or change.remaining_work == entry.remaining_work)
             and (change.remaining_hours is None or change.remaining_hours == entry.remaining_hours)
             and (change.percent_complete is None or change.percent_complete == entry.percent_complete)
+            and (not (change.proof_link or "").strip()
+                 or change.proof_link.strip() == (entry.proof_link or "").strip())
             and (change.status_id is None or change.status_id == entry.new_status_id))
 
 

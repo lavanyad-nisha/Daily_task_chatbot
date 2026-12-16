@@ -3,6 +3,7 @@
 Three targets share one set of safety rules:
 - openproject_time:     POST a time entry (hours, description, date)
 - openproject_status:   PATCH the work package status, only when the employee chose one
+- openproject_comment:  POST a comment (the proof link) on the work package, only when one was typed
 - openproject_progress: PATCH Work, Remaining work and % Complete (and the Description of a completed
                         task). Runs only after the entry's time entry is sent, because
                         the numbers are worked out from OpenProject's total spent time.
@@ -50,17 +51,21 @@ from daily_task_bot.domain.progress import (
     progress_values,
 )
 from daily_task_bot.domain.sync_mapping import (
+    COMMENT_TARGET,
     PROGRESS_TARGET,
     STATUS_TARGET,
+    comment_fingerprint,
     decide_time_entry_action,
     jibble_fingerprint,
     jibble_hour_idempotency_key,
+    openproject_comment_idempotency_key,
     openproject_progress_idempotency_key,
     openproject_status_idempotency_key,
     openproject_time_entry_payload,
     openproject_time_idempotency_key,
     payload_hash,
     progress_fingerprint,
+    proof_comment_text,
     status_change_payload,
 )
 from daily_task_bot.domain.sync_policy import (
@@ -73,7 +78,7 @@ from daily_task_bot.domain.task_window import DEFAULT_COMPLETED_STATUS_IDS
 
 TARGET = "openproject_time"
 JIBBLE_TARGET = "jibble_time"
-OPENPROJECT_TARGETS = (TARGET, STATUS_TARGET, PROGRESS_TARGET)
+OPENPROJECT_TARGETS = (TARGET, STATUS_TARGET, PROGRESS_TARGET, COMMENT_TARGET)
 PROGRESS_WAIT = timedelta(minutes=5)
 LEASE = timedelta(minutes=5)
 DEFAULT_BATCH = 20
@@ -101,6 +106,8 @@ class OpenProjectPort(Protocol):
         status_id: int | None = None,
     ) -> None: ...
     async def get_allowed_status_ids(self, work_package_id: int, *, lock_version: int) -> set[int]: ...
+    async def list_work_package_comments(self, work_package_id: int) -> list[str]: ...
+    async def add_work_package_comment(self, work_package_id: int, text: str) -> None: ...
 
 
 @dataclass
@@ -207,6 +214,16 @@ def enqueue_for_submission(
                 target=STATUS_TARGET,
                 idempotency_key=openproject_status_idempotency_key(entry.id),
                 payload_hash=payload_hash(payload),
+                status="pending",
+            ))
+            created += 1
+        if (entry.proof_link or "").strip() and not _has_record(session, entry.id, COMMENT_TARGET):
+            session.add(ExternalSyncRecord(
+                dsr_entry_id=entry.id,
+                employee_id=employee.id,
+                target=COMMENT_TARGET,
+                idempotency_key=openproject_comment_idempotency_key(entry.id),
+                payload_hash=payload_hash(comment_fingerprint(entry, 0)),
                 status="pending",
             ))
             created += 1
@@ -615,6 +632,38 @@ async def _process_progress(
     return RecordResult(record.id, "updated", target=PROGRESS_TARGET)
 
 
+async def _process_comment(
+    record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
+    *, now: datetime, statuses, dry_run: bool,
+) -> RecordResult:
+    """Post the proof link as a comment on the task. A closed task is fine (a failed test may be reported after
+    it was closed); the task must still be assigned to this employee. A comment that already carries this
+    record's marker is found first, so a lost reply never produces a second comment."""
+    entry = record.entry
+    link = (entry.proof_link or "").strip()
+    if not link:
+        _mark_sent(record, f"{entry.work_package_id}:nothing-to-post", now)
+        return RecordResult(record.id, "reused", "no proof link", target=COMMENT_TARGET)
+    wp = await client.get_work_package(entry.work_package_id, statuses)
+    if wp is None:
+        status = _permanent(record, "work package not found or not visible")
+        return RecordResult(record.id, status, target=COMMENT_TARGET)
+    if wp.assignee_id != employee.openproject_user_id:
+        status = _needs_review(record, "work package is not assigned to this employee")
+        return RecordResult(record.id, status, target=COMMENT_TARGET)
+    marker = f"[{record.idempotency_key}]"
+    text = proof_comment_text(link, record.idempotency_key)
+    record.payload_hash = payload_hash(comment_fingerprint(entry, record.revision))
+    if any(marker in existing for existing in await client.list_work_package_comments(wp.id)):
+        _mark_sent(record, f"{wp.id}:comment", now)
+        return RecordResult(record.id, "reused", "comment already on the task", target=COMMENT_TARGET)
+    if dry_run:
+        return RecordResult(record.id, "would_post", "dry run: no request sent", target=COMMENT_TARGET)
+    await client.add_work_package_comment(wp.id, text)
+    _mark_sent(record, f"{wp.id}:comment", now)
+    return RecordResult(record.id, "posted", target=COMMENT_TARGET)
+
+
 async def process_status_and_progress(
     session: Session, status_record: ExternalSyncRecord, progress_record: ExternalSyncRecord,
     client: OpenProjectPort, employee: Employee, *, now: datetime, statuses,
@@ -706,6 +755,8 @@ async def process_record(
         if record.target == PROGRESS_TARGET:
             return await _process_progress(session, record, client, employee, now=now, statuses=statuses,
                                            dry_run=dry_run, completed_status_ids=completed_status_ids)
+        if record.target == COMMENT_TARGET:
+            return await _process_comment(record, client, employee, now=now, statuses=statuses, dry_run=dry_run)
         status = _permanent(record, f"unknown target {record.target}")
         return RecordResult(record.id, status, target=record.target)
     except Exception as exc:  # classified by _handle_exception; unknown errors are re-raised
@@ -892,6 +943,15 @@ async def push_entry_now(
             ExternalSyncRecord.status.in_(("pending", "retry_wait"))))
 
     await run(TARGET)
+    await _push_rest(session, entry, results, run, record_of, client, statuses, status_choices,
+                     completed_status_ids, now)
+    await run(COMMENT_TARGET)  # the proof link goes last, so a problem with it cannot hold back the rest
+    return results
+
+
+async def _push_rest(session, entry, results, run, record_of, client, statuses, status_choices,
+                     completed_status_ids, now) -> None:
+    """Status and progress of push_entry_now: together as one PATCH when both are waiting."""
     if entry.new_status_id is not None:
         employee = authorize_submission(session, entry.submission)
         _ensure_status_record(session, entry, employee)  # the status goes out even before the go-live date
@@ -904,11 +964,10 @@ async def push_entry_now(
                     status_choices=status_choices, completed_status_ids=completed_status_ids):
                 record = status_record if result.target == STATUS_TARGET else progress_record
                 results.append(result if result.detail else replace(result, detail=record.last_error or ""))
-            return results
+            return
         if status_record is not None:
             status_result = await push_status_now(session, entry=entry, client=client, statuses=statuses,
                                                   status_choices=status_choices, now=now)
             if status_result is not None:
                 results.append(status_result)
     await run(PROGRESS_TARGET)
-    return results

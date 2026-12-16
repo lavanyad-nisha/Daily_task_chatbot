@@ -78,7 +78,7 @@ def test_task_form_has_the_four_boxes_for_that_task_only():
                                 status_choices=[StatusChoice(7, "In progress")])
     boxes, widgets = _inputs(card)
     assert set(boxes) == {hours_field(2232), work_field(2232), remaining_hours_field(2232), "pct_2232",
-                          "rempct_2232"}
+                          "rempct_2232", "proof_2232"}
     assert any(w.get("selectionInput", {}).get("name") == status_field(2232) for w in widgets)
     save = widgets[-1]["buttonList"]["buttons"][0]["onClick"]["action"]
     assert save["function"] == SUBMIT_FUNCTION

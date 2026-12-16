@@ -357,6 +357,23 @@ class OpenProjectClient:
             body["_links"] = {"status": {"href": f"/api/v3/statuses/{status_id}"}}
         await self._send("PATCH", f"/api/v3/work_packages/{work_package_id}", json=body)
 
+    async def list_work_package_comments(self, work_package_id: int) -> list[str]:
+        """The text of the comments on one work package (GET only), to find a comment this bot already posted."""
+        data = await self._get(f"/api/v3/work_packages/{work_package_id}/activities")
+        texts: list[str] = []
+        for item in (data.get("_embedded") or {}).get("elements") or []:
+            raw = (item.get("comment") or {}).get("raw")
+            if raw:
+                texts.append(str(raw))
+        return texts
+
+    async def add_work_package_comment(self, work_package_id: int, text: str) -> None:
+        """POST one comment on a work package (shown under its Activity). The body carries only the comment."""
+        if not self._writes_enabled:
+            raise WritesDisabledError("writes are disabled for this client; no request was sent")
+        body = {"comment": {"raw": text}}
+        await self._send("POST", f"/api/v3/work_packages/{work_package_id}/activities", json=body)
+
     async def update_work_package_dates(self, work_package_id: int, *, lock_version: int,
                                         start_date: date | None = None, due_date: date | None = None) -> None:
         """PATCH the start and/or due date of one work package. The body carries only the lock version and

@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from daily_task_bot.domain.durations import HOURS_HINT, parse_hours
+from daily_task_bot.domain.sync_mapping import MAX_PROOF_LENGTH
 
 SUBMIT_FUNCTION = "submit_dsr"
 SET_DATES_FUNCTION = "set_dates"
@@ -53,6 +54,11 @@ def percent_field(wp_id: int) -> str:
 def remaining_percent_field(wp_id: int) -> str:
     """Remaining %: optional; with no Completed % it means 100 minus this."""
     return f"rempct_{wp_id}"
+
+
+def proof_field(wp_id: int) -> str:
+    """Proof link: a link (or any text) for a failed test or a blocker; posted as a comment on the task."""
+    return f"proof_{wp_id}"
 
 
 def due_field(wp_id: int) -> str:
@@ -238,7 +244,7 @@ class StatusChoice:
 MAX_CARD_WIDGETS = 100
 MAX_CARD_BYTES = 30_000
 _FIXED_WIDGETS = 3  # greeting, the "more tasks" note, the Submit button
-_WIDGETS_PER_TASK = 14  # the task line, three rows of two boxes (with their column holders), the start and end date pickers, the Set button
+_WIDGETS_PER_TASK = 15  # the task line, three rows of two boxes (with their column holders), the start and end date pickers, the Set button
 _FORM_PRIORITY = {"OVERDUE": 0, "DUE_SOON": 1, "NO_DUE": 2}
 
 
@@ -371,6 +377,7 @@ class ParsedEntry:
     new_status_id: int | None
     remaining_hours: Decimal | None = None
     percent_complete: int | None = None
+    proof_link: str | None = None
 
 
 def parse_percent(raw: str) -> int | None:
@@ -484,7 +491,12 @@ def parse_dsr_form(form_inputs: dict[str, Any], allowed_status_ids: frozenset[in
         if percent_error:
             result.errors.append(percent_error)
             continue
-        result.entries.append(ParsedEntry(wp, hours, description, remaining, status_id, remaining_hours, percent))
+        proof = _value(form_inputs, proof_field(wp))
+        if len(proof) > MAX_PROOF_LENGTH:
+            result.errors.append(f"proof link for #{wp} is too long (at most {MAX_PROOF_LENGTH} characters)")
+            continue
+        result.entries.append(ParsedEntry(wp, hours, description, remaining, status_id, remaining_hours, percent,
+                                          proof or None))
     return result
 
 
@@ -583,6 +595,8 @@ def task_boxes(task: "CardTask", saved: dict[str, str | None], status_choices: l
         _pair({"textInput": _text_input(work_field(wp), "Description", "MULTIPLE_LINE", saved.get("work"))},
               {"selectionInput": {"name": status_field(wp), "label": "Status", "type": "DROPDOWN",
                                   "items": items}}),
+        {"textInput": _text_input(proof_field(wp), "Proof link (failed test / blocker)", "SINGLE_LINE",
+                                  saved.get("proof"))},
     ]
 
 
@@ -781,6 +795,7 @@ def typed_values(form_inputs: dict[str, Any], wp_id: int) -> dict[str, str | Non
             "remaining_hours": _value(form_inputs, remaining_hours_field(wp_id)) or None,
             "remaining": _value(form_inputs, remaining_field(wp_id)) or None,
             "percent": _value(form_inputs, percent_field(wp_id)) or None,
+            "proof": _value(form_inputs, proof_field(wp_id)) or None,
             "remaining_percent": _value(form_inputs, remaining_percent_field(wp_id)) or None,
             "status": status if status and status != NO_CHANGE else None}
 

@@ -9,8 +9,10 @@ Rules:
   (approved by the TL, off unless DTB_CREATE_TASKS_ENABLED). It is always assigned to that employee, in a project
   they belong to, and OpenProject must accept it in a validation-only check first.
 - The bot creates time entries. It never edits or deletes them.
-- The only OpenProject writes are: POST a time entry, POST a new work package, and PATCH a work package (status,
-  dates, progress or assignee).
+- The bot posts a comment on a work package only to carry the proof link an employee typed (POST .../activities).
+  It never edits or deletes a comment.
+- The only OpenProject writes are: POST a time entry, POST a new work package, POST a comment, and PATCH a work
+  package (status, dates, progress or assignee).
 """
 
 import inspect
@@ -25,6 +27,7 @@ OP_SOURCE = (SRC / "clients" / "openproject.py").read_text(encoding="utf-8")
 PERMITTED_WRITES = {
     ("POST", "/api/v3/time_entries"),
     ("POST", "/api/v3/projects/{project_id}/work_packages"),
+    ("POST", "/api/v3/work_packages/{work_package_id}/activities"),
     ("PATCH", "/api/v3/work_packages/{work_package_id}"),
 }
 
@@ -73,6 +76,16 @@ def test_the_progress_patch_body_is_limited_to_the_progress_fields_and_the_statu
     keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
     assert keys <= {"lockVersion", "estimatedTime", "remainingTime", "percentageDone", "description", "raw",
                     "status", "href"}, keys  # the status link rides along so status and progress go in one request
+
+
+def test_the_comment_body_is_only_the_comment_and_the_methods_are_the_only_ones():
+    body = text_of_method("add_work_package_comment")
+    keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
+    assert keys == {"comment", "raw"}, keys
+    assert body.count('"POST"') == 1 and "WritesDisabledError" in body
+    members = {name for name, _ in inspect.getmembers(OpenProjectClient, inspect.isfunction)}
+    assert {m for m in members if "comment" in m} == {"add_work_package_comment", "list_work_package_comments"}
+    assert "_send(" not in text_of_method("list_work_package_comments")
 
 
 def test_the_dates_patch_body_is_limited_to_the_two_dates():
