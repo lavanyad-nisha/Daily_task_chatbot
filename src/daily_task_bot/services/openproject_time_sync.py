@@ -41,6 +41,7 @@ from daily_task_bot.clients.openproject import (
 from daily_task_bot.db.models import DsrEntry, DsrSubmission, Employee, ExternalSyncRecord
 from daily_task_bot.domain.progress import (
     NOT_DONE_STATUS_IDS,
+    ProgressValues,
     RemainingAboveWork,
     description_for_completion,
     hours_to_duration,
@@ -93,8 +94,9 @@ class OpenProjectPort(Protocol):
         self, work_package_id: int, *, lock_version: int, status_id: int
     ) -> None: ...
     async def update_work_package_progress(
-        self, work_package_id: int, *, lock_version: int, estimated_time: str, remaining_time: str,
-        percentage_done: int, description: str | None = None,
+        self, work_package_id: int, *, lock_version: int, estimated_time: str | None,
+        remaining_time: str | None, percentage_done: int, description: str | None = None,
+        status_id: int | None = None,
     ) -> None: ...
     async def get_allowed_status_ids(self, work_package_id: int, *, lock_version: int) -> set[int]: ...
 
@@ -160,7 +162,8 @@ def _has_record(session: Session, entry_id: int, target: str) -> bool:
 def _wants_progress(entry: DsrEntry) -> bool:
     """A progress record is made when the employee gave remaining hours or chose a status. Whether the
     status is a completed one is decided when the record is processed (it needs OpenProject's statuses)."""
-    return entry.remaining_hours is not None or entry.new_status_id is not None
+    return (entry.remaining_hours is not None or entry.percent_complete is not None
+            or entry.new_status_id is not None)
 
 
 def enqueue_for_submission(
@@ -414,28 +417,30 @@ async def _process_time(
     return RecordResult(record.id, "posted", target=TARGET)
 
 
-async def _process_status(
-    session: Session, record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
-    *, now: datetime, statuses, dry_run: bool, status_choices: frozenset[int],
-) -> RecordResult:
+async def _status_plan(
+    record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
+    *, now: datetime, statuses, status_choices: frozenset[int],
+) -> tuple[RecordResult | None, WorkPackageDetail | None]:
+    """Every check before a status change. (result, None) when the record is finished without a write (refused,
+    needs review, or the task already has the status); (None, work package) when the status is ready to send."""
     entry = record.entry
     target_status = entry.new_status_id
     if target_status is None:
         status = _permanent(record, "no status was chosen for this entry")
-        return RecordResult(record.id, status, target=STATUS_TARGET)
+        return RecordResult(record.id, status, target=STATUS_TARGET), None
     if target_status not in status_choices:
         # Only the approved DSR statuses are ever sent, even if OpenProject would allow more.
         status = _permanent(record, "status is not in the approved DSR choices")
-        return RecordResult(record.id, status, target=STATUS_TARGET)
+        return RecordResult(record.id, status, target=STATUS_TARGET), None
 
     wp, blocked = await _check_work_package(record, employee, client, statuses,
                                             closed_by_status_id=target_status)
     if blocked is not None:
-        return blocked
+        return blocked, None
     if not wp.can_update:
         # The API user may not change this work package. Do not try; a person must review.
         status = _needs_review(record, "API user has no permission to update this work package")
-        return RecordResult(record.id, status, target=STATUS_TARGET)
+        return RecordResult(record.id, status, target=STATUS_TARGET), None
     ref = f"{wp.id}:{target_status}"
     record.payload_hash = payload_hash(
         status_change_payload(work_package_id=wp.id, status_id=target_status)
@@ -445,99 +450,195 @@ async def _process_status(
         # Already there: either a retry after an unclear response, or nothing to do. Send nothing.
         _mark_sent(record, ref, now)
         return RecordResult(record.id, "reused", "work package already has this status",
-                            target=STATUS_TARGET)
+                            target=STATUS_TARGET), None
     if wp.lock_version is None:
         status = _needs_review(record, "work package lock version unknown; refusing to update")
-        return RecordResult(record.id, status, target=STATUS_TARGET)
+        return RecordResult(record.id, status, target=STATUS_TARGET), None
     # OpenProject's own workflow decides which statuses are allowed for this task right now.
     allowed = await client.get_allowed_status_ids(wp.id, lock_version=wp.lock_version)
     if target_status not in allowed:
         status = _permanent(record, "status is not allowed by the OpenProject workflow for this task")
-        return RecordResult(record.id, status, target=STATUS_TARGET)
+        return RecordResult(record.id, status, target=STATUS_TARGET), None
+    return None, wp
+
+
+async def _process_status(
+    session: Session, record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
+    *, now: datetime, statuses, dry_run: bool, status_choices: frozenset[int],
+) -> RecordResult:
+    result, wp = await _status_plan(record, client, employee, now=now, statuses=statuses,
+                                    status_choices=status_choices)
+    if result is not None:
+        return result
+    target_status = record.entry.new_status_id
     if dry_run:
         return RecordResult(record.id, "would_update", "dry run: no request sent",
                             target=STATUS_TARGET)
     await client.update_work_package_status(
         wp.id, lock_version=wp.lock_version, status_id=target_status
     )
-    _mark_sent(record, ref, now)
+    _mark_sent(record, f"{wp.id}:{target_status}", now)
     return RecordResult(record.id, "updated", target=STATUS_TARGET)
+
+
+@dataclass
+class ProgressPlan:
+    """What the progress write will send, once every check has passed."""
+    wp: WorkPackageDetail
+    values: ProgressValues
+    description: str | None
+
+
+async def _progress_plan(
+    session: Session, record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
+    *, now: datetime, statuses, completed_status_ids: frozenset[int], status_applies: bool = False,
+) -> tuple[RecordResult | None, ProgressPlan | None]:
+    """Every check before a progress write. (result, None) when the record is finished or has to wait without a
+    write; (None, plan) when it is ready to send. `status_applies` means the entry's status goes out in the same
+    request, so a completed status counts as already applied."""
+    entry = record.entry
+    time_records = list(session.scalars(select(ExternalSyncRecord).where(
+        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == TARGET)))
+    if not time_records or any(r.status in ("failed_permanent", "needs_review") for r in time_records):
+        status = _needs_review(record, "the time entry was not sent, so the task's progress was not worked out")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET), None
+    if any(r.status != "sent" for r in time_records):
+        # Wait for the time entry. Not a failure: no attempt is counted.
+        record.status = "pending"
+        record.next_attempt_at = now + PROGRESS_WAIT
+        _release(record)
+        return RecordResult(record.id, "retry_wait", "waiting for the time entry", target=PROGRESS_TARGET), None
+
+    status_record = session.scalar(select(ExternalSyncRecord).where(
+        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == STATUS_TARGET))
+    if not status_applies and entry.new_status_id is not None and status_record is not None and (
+            status_record.status in ("pending", "in_progress", "retry_wait")):
+        # Wait to learn whether OpenProject accepts the status.
+        record.status = "pending"
+        record.next_attempt_at = now + PROGRESS_WAIT
+        _release(record)
+        return RecordResult(record.id, "retry_wait", "waiting for the status change", target=PROGRESS_TARGET), None
+
+    # A closed task is fine here: the status may already have been set to Closed or Rejected.
+    wp = await client.get_work_package(entry.work_package_id, statuses)
+    if wp is None:
+        status = _permanent(record, "work package not found or not visible")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET), None
+    if wp.assignee_id != employee.openproject_user_id:
+        status = _needs_review(record, "work package is not assigned to this employee")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET), None
+
+    chosen = (statuses or {}).get(entry.new_status_id) if entry.new_status_id is not None else None
+    # Only when the task really has (or, in the same request, is given) the chosen status: OpenProject may
+    # have refused it.
+    has_status = status_applies or wp.status_id == entry.new_status_id
+    completed = (entry.new_status_id is not None and has_status
+                 and entry.new_status_id not in NOT_DONE_STATUS_IDS) and (
+        entry.new_status_id in completed_status_ids or bool(chosen and chosen.is_closed))
+    if wp.spent_hours is None:
+        status = _needs_review(record, "OpenProject did not report the spent time")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET), None
+    try:
+        values = progress_values(spent_hours=wp.spent_hours, remaining_hours=entry.remaining_hours,
+                                 completed=completed, estimate=wp.estimated_hours,
+                                 percent=entry.percent_complete)
+    except RemainingAboveWork:
+        status = _needs_review(record, "remaining hours are more than the Work estimate set on the task")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET), None
+    if values is None:
+        _mark_sent(record, f"{wp.id}:nothing-to-write", now)
+        return RecordResult(record.id, "reused", "no remaining hours, no percent and not a completed status",
+                            target=PROGRESS_TARGET), None
+    description = description_for_completion(wp.description_raw, entry.work_done, completed)
+    if not wp.can_update:
+        status = _needs_review(record, "API user has no permission to update this work package")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET), None
+    if wp.lock_version is None:
+        status = _needs_review(record, "work package lock version unknown; refusing to update")
+        return RecordResult(record.id, status, target=PROGRESS_TARGET), None
+    record.payload_hash = payload_hash({
+        "workPackageId": wp.id, "work": str(values.work_hours), "remaining": str(values.remaining_hours),
+        "percent": values.percent, "description": description,
+    })
+    return None, ProgressPlan(wp, values, description)
+
+
+async def _send_progress(client: OpenProjectPort, plan: ProgressPlan, status_id: int | None = None) -> None:
+    """The one PATCH: % Complete, Work, Remaining work and the description, and the status when one goes with it."""
+    values = plan.values
+    await client.update_work_package_progress(
+        plan.wp.id, lock_version=plan.wp.lock_version,
+        estimated_time=None if values.work_hours is None else hours_to_duration(values.work_hours),
+        remaining_time=None if values.remaining_hours is None else hours_to_duration(values.remaining_hours),
+        percentage_done=values.percent, description=plan.description, status_id=status_id)
 
 
 async def _process_progress(
     session: Session, record: ExternalSyncRecord, client: OpenProjectPort, employee: Employee,
     *, now: datetime, statuses, dry_run: bool, completed_status_ids: frozenset[int],
 ) -> RecordResult:
-    entry = record.entry
-    time_records = list(session.scalars(select(ExternalSyncRecord).where(
-        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == TARGET)))
-    if not time_records or any(r.status in ("failed_permanent", "needs_review") for r in time_records):
-        status = _needs_review(record, "the time entry was not sent, so the task's progress was not worked out")
-        return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    if any(r.status != "sent" for r in time_records):
-        # Wait for the time entry. Not a failure: no attempt is counted.
-        record.status = "pending"
-        record.next_attempt_at = now + PROGRESS_WAIT
-        _release(record)
-        return RecordResult(record.id, "retry_wait", "waiting for the time entry", target=PROGRESS_TARGET)
-
-    status_record = session.scalar(select(ExternalSyncRecord).where(
-        ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == STATUS_TARGET))
-    if entry.new_status_id is not None and status_record is not None and status_record.status in (
-            "pending", "in_progress", "retry_wait"):
-        # Wait to learn whether OpenProject accepts the status.
-        record.status = "pending"
-        record.next_attempt_at = now + PROGRESS_WAIT
-        _release(record)
-        return RecordResult(record.id, "retry_wait", "waiting for the status change", target=PROGRESS_TARGET)
-
-    # A closed task is fine here: the status may already have been set to Closed or Rejected.
-    wp = await client.get_work_package(entry.work_package_id, statuses)
-    if wp is None:
-        status = _permanent(record, "work package not found or not visible")
-        return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    if wp.assignee_id != employee.openproject_user_id:
-        status = _needs_review(record, "work package is not assigned to this employee")
-        return RecordResult(record.id, status, target=PROGRESS_TARGET)
-
-    chosen = (statuses or {}).get(entry.new_status_id) if entry.new_status_id is not None else None
-    # Only when the task really has the chosen status: OpenProject may have refused it.
-    completed = (entry.new_status_id is not None and wp.status_id == entry.new_status_id
-                 and entry.new_status_id not in NOT_DONE_STATUS_IDS) and (
-        entry.new_status_id in completed_status_ids or bool(chosen and chosen.is_closed))
-    if wp.spent_hours is None:
-        status = _needs_review(record, "OpenProject did not report the spent time")
-        return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    try:
-        values = progress_values(spent_hours=wp.spent_hours, remaining_hours=entry.remaining_hours,
-                                 completed=completed, estimate=wp.estimated_hours)
-    except RemainingAboveWork:
-        status = _needs_review(record, "remaining hours are more than the Work estimate set on the task")
-        return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    if values is None:
-        _mark_sent(record, f"{wp.id}:nothing-to-write", now)
-        return RecordResult(record.id, "reused", "no remaining hours and not a completed status",
-                            target=PROGRESS_TARGET)
-    description = description_for_completion(wp.description_raw, entry.work_done, completed)
-    if not wp.can_update:
-        status = _needs_review(record, "API user has no permission to update this work package")
-        return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    if wp.lock_version is None:
-        status = _needs_review(record, "work package lock version unknown; refusing to update")
-        return RecordResult(record.id, status, target=PROGRESS_TARGET)
-    record.payload_hash = payload_hash({
-        "workPackageId": wp.id, "work": str(values.work_hours), "remaining": str(values.remaining_hours),
-        "percent": values.percent, "description": description,
-    })
+    result, plan = await _progress_plan(session, record, client, employee, now=now, statuses=statuses,
+                                        completed_status_ids=completed_status_ids)
+    if result is not None:
+        return result
     if dry_run:
         return RecordResult(record.id, "would_update", "dry run: no request sent", target=PROGRESS_TARGET)
-    await client.update_work_package_progress(
-        wp.id, lock_version=wp.lock_version, estimated_time=hours_to_duration(values.work_hours),
-        remaining_time=hours_to_duration(values.remaining_hours), percentage_done=values.percent,
-        description=description,
-    )
-    _mark_sent(record, f"{wp.id}:{values.percent}", now)
+    await _send_progress(client, plan)
+    _mark_sent(record, f"{plan.wp.id}:{plan.values.percent}", now)
     return RecordResult(record.id, "updated", target=PROGRESS_TARGET)
+
+
+async def process_status_and_progress(
+    session: Session, status_record: ExternalSyncRecord, progress_record: ExternalSyncRecord,
+    client: OpenProjectPort, employee: Employee, *, now: datetime, statuses,
+    status_choices: frozenset[int], completed_status_ids: frozenset[int],
+) -> list[RecordResult]:
+    """The status change and the progress write of one entry as a single PATCH of the work package.
+
+    Both records get the same checks as when they are processed one by one. If either cannot go (refused, needs
+    review, waiting, nothing to write) the other is sent on its own as before. If OpenProject rejects the combined
+    request, each is retried on its own, so a problem with one cannot hold back the other. A temporary failure
+    (OpenProject unreachable) marks both for a later retry.
+    """
+    async def separately() -> list[RecordResult]:
+        try:
+            first = await _process_status(session, status_record, client, employee, now=now, statuses=statuses,
+                                          dry_run=False, status_choices=status_choices)
+        except Exception as exc:
+            first = _handle_exception(status_record, exc, now)
+        try:
+            second = await _process_progress(session, progress_record, client, employee, now=now,
+                                             statuses=statuses, dry_run=False,
+                                             completed_status_ids=completed_status_ids)
+        except Exception as exc:
+            second = _handle_exception(progress_record, exc, now)
+        return [first, second]
+
+    try:
+        status_result, wp = await _status_plan(status_record, client, employee, now=now, statuses=statuses,
+                                               status_choices=status_choices)
+        if status_result is not None:  # nothing to send for the status: progress goes on its own
+            second = await _process_progress(session, progress_record, client, employee, now=now,
+                                             statuses=statuses, dry_run=False,
+                                             completed_status_ids=completed_status_ids)
+            return [status_result, second]
+        progress_result, plan = await _progress_plan(session, progress_record, client, employee, now=now,
+                                                     statuses=statuses, completed_status_ids=completed_status_ids,
+                                                     status_applies=True)
+        target = status_record.entry.new_status_id
+        if progress_result is not None:  # the status goes out alone; progress is finished or waits
+            await client.update_work_package_status(wp.id, lock_version=wp.lock_version, status_id=target)
+            _mark_sent(status_record, f"{wp.id}:{target}", now)
+            return [RecordResult(status_record.id, "updated", target=STATUS_TARGET), progress_result]
+        await _send_progress(client, plan, status_id=target)
+    except OpenProjectHttpError:
+        return await separately()
+    except Exception as exc:
+        return [_handle_exception(status_record, exc, now), _handle_exception(progress_record, exc, now)]
+    _mark_sent(status_record, f"{wp.id}:{target}", now)
+    _mark_sent(progress_record, f"{plan.wp.id}:{plan.values.percent}", now)
+    return [RecordResult(status_record.id, "updated", "sent together with the progress", target=STATUS_TARGET),
+            RecordResult(progress_record.id, "updated", target=PROGRESS_TARGET)]
 
 
 async def process_record(
@@ -689,6 +790,21 @@ def sync_status_for_submission(session: Session, submission_id: int) -> list[dic
     ]
 
 
+def _ensure_status_record(session: Session, entry: DsrEntry, employee: Employee) -> None:
+    if _has_record(session, entry.id, STATUS_TARGET):
+        return
+    payload = status_change_payload(work_package_id=entry.work_package_id, status_id=entry.new_status_id)
+    session.add(ExternalSyncRecord(
+        dsr_entry_id=entry.id,
+        employee_id=employee.id,
+        target=STATUS_TARGET,
+        idempotency_key=openproject_status_idempotency_key(entry.id),
+        payload_hash=payload_hash(payload),
+        status="pending",
+    ))
+    session.flush()
+
+
 async def push_status_now(
     session: Session, *, entry: DsrEntry, client: OpenProjectPort, statuses,
     status_choices: frozenset[int], now: datetime,
@@ -703,19 +819,7 @@ async def push_status_now(
     if entry.new_status_id is None:
         return None
     employee = authorize_submission(session, entry.submission)
-    if not _has_record(session, entry.id, STATUS_TARGET):
-        payload = status_change_payload(
-            work_package_id=entry.work_package_id, status_id=entry.new_status_id
-        )
-        session.add(ExternalSyncRecord(
-            dsr_entry_id=entry.id,
-            employee_id=employee.id,
-            target=STATUS_TARGET,
-            idempotency_key=openproject_status_idempotency_key(entry.id),
-            payload_hash=payload_hash(payload),
-            status="pending",
-        ))
-        session.flush()
+    _ensure_status_record(session, entry, employee)
     record = session.scalar(select(ExternalSyncRecord).where(
         ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == STATUS_TARGET))
     result = await process_record(
@@ -726,3 +830,58 @@ async def push_status_now(
         # Refusals store their reason on the record, not in the result. Carry it over for the reply.
         result = replace(result, detail=record.last_error or "")
     return result
+
+
+async def push_entry_now(
+    session: Session, *, entry: DsrEntry, client: OpenProjectPort, statuses,
+    status_choices: frozenset[int], time_activity_id: int | None,
+    completed_status_ids: frozenset[int] = DEFAULT_COMPLETED_STATUS_IDS, now: datetime,
+) -> list[RecordResult]:
+    """Send everything saved for one task to OpenProject straight away, in the order the scheduled sync would:
+    the time entry (hours and the description as its comment), then the status, then % Complete.
+
+    It runs the same checks as the scheduled sync on the same records, so nothing is sent twice: the time entry
+    carries its marker and a record that is already sent is skipped. Records that exist only once the DSR is
+    past the go-live date are the only ones sent. A record another worker is processing is left to it.
+    """
+    results: list[RecordResult] = []
+
+    async def run(target: str) -> None:
+        records = session.scalars(select(ExternalSyncRecord).where(
+            ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == target,
+            ExternalSyncRecord.status.in_(("pending", "retry_wait"))).order_by(ExternalSyncRecord.revision)).all()
+        for record in records:
+            result = await process_record(
+                session, record, client, now=now, statuses=statuses, dry_run=False,
+                time_activity_id=time_activity_id, status_choices=status_choices,
+                completed_status_ids=completed_status_ids)
+            if not result.detail:
+                result = replace(result, detail=record.last_error or "")
+            results.append(result)
+
+    def record_of(target: str) -> ExternalSyncRecord | None:
+        return session.scalar(select(ExternalSyncRecord).where(
+            ExternalSyncRecord.dsr_entry_id == entry.id, ExternalSyncRecord.target == target,
+            ExternalSyncRecord.status.in_(("pending", "retry_wait"))))
+
+    await run(TARGET)
+    if entry.new_status_id is not None:
+        employee = authorize_submission(session, entry.submission)
+        _ensure_status_record(session, entry, employee)  # the status goes out even before the go-live date
+        status_record, progress_record = record_of(STATUS_TARGET), record_of(PROGRESS_TARGET)
+        if status_record is not None and progress_record is not None and (
+                status_record.employee_id == employee.id == progress_record.employee_id):
+            # Status and progress together: one PATCH of the work package instead of two.
+            for result in await process_status_and_progress(
+                    session, status_record, progress_record, client, employee, now=now, statuses=statuses,
+                    status_choices=status_choices, completed_status_ids=completed_status_ids):
+                record = status_record if result.target == STATUS_TARGET else progress_record
+                results.append(result if result.detail else replace(result, detail=record.last_error or ""))
+            return results
+        if status_record is not None:
+            status_result = await push_status_now(session, entry=entry, client=client, statuses=statuses,
+                                                  status_choices=status_choices, now=now)
+            if status_result is not None:
+                results.append(status_result)
+    await run(PROGRESS_TARGET)
+    return results

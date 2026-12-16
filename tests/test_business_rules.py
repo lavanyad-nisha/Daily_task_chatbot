@@ -68,10 +68,11 @@ def test_only_five_work_package_mutation_methods_exist_create_status_dates_progr
                                 "update_work_package_status"], mutators
 
 
-def test_the_progress_patch_body_is_limited_to_the_progress_fields():
+def test_the_progress_patch_body_is_limited_to_the_progress_fields_and_the_status():
     body = text_of_method("update_work_package_progress")
     keys = set(re.findall(r'"(\w+)":', body[body.index("body"):]))
-    assert keys <= {"lockVersion", "estimatedTime", "remainingTime", "percentageDone", "description", "raw"}, keys
+    assert keys <= {"lockVersion", "estimatedTime", "remainingTime", "percentageDone", "description", "raw",
+                    "status", "href"}, keys  # the status link rides along so status and progress go in one request
 
 
 def test_the_dates_patch_body_is_limited_to_the_two_dates():

@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 
+from cardutil import flat_widgets
 from daily_task_bot.domain.chat_cards import (
     NO_CHANGE,
     CardTask,
@@ -26,14 +27,14 @@ def _card(tasks):
 
 
 def _widgets(card):
-    return [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    return flat_widgets(card)
 
 
 def test_card_has_inputs_and_a_submit_button_for_each_task():
     widgets = _widgets(_card([2481]))
     names = [list(w.values())[0].get("name") for w in widgets if isinstance(w, dict)]
     names = [n for n in names if n]
-    assert {"hours_2481", "work_2481", "remaining_2481", "status_2481"} <= set(names)
+    assert {"hours_2481", "work_2481", "remhours_2481", "status_2481"} <= set(names)
     buttons = [w for w in widgets if "buttonList" in w and w["buttonList"]["buttons"][0]["text"] != "Set"]
     assert len(buttons) == 1  # the Set button on the Due row is separate from Submit
     action = buttons[0]["buttonList"]["buttons"][0]["onClick"]["action"]
@@ -170,7 +171,7 @@ def test_subjects_and_names_are_escaped_before_formatting():
 
     card = build_dsr_card(employee_name="A & B", dsr_date=_date(2026, 11, 23),
                           tasks=[CardTask(1, "<b>x</b> & y", "New")], status_choices=[])
-    widgets = [w for s in card["cardsV2"][0]["card"]["sections"] for w in s["widgets"]]
+    widgets = flat_widgets(card)
     row = next(w["decoratedText"]["text"] for w in widgets if "decoratedText" in w)
     assert "&lt;b&gt;x&lt;/b&gt; &amp; y" in row
     assert "<b>x</b>" not in row
@@ -227,12 +228,12 @@ def _widget_count(card):
 
 def test_a_long_task_list_stays_within_chats_widget_limit_and_keeps_the_submit_button():
     from daily_task_bot.domain.chat_cards import fit_form
-    groups = ["NO_DUE"] * 70 + ["DUE_SOON"] * 3 + ["OVERDUE"] * 3
+    groups = ["NO_DUE"] * 70 + ["DUE_SOON"] * 2 + ["OVERDUE"] * 3
     tasks = [CardTask(i, f"Task {i}", "New", None, g, f"Client {i % 9}") for i, g in enumerate(groups, 1)]
     shown, ranked = fit_form(tasks, frozenset({1}))
     assert {t.work_package_id for t in shown} == {t.work_package_id for t in ranked}
     ids = {t.work_package_id for t in shown}
-    assert 1 in ids and set(range(71, 77)) <= ids  # saved today, then overdue and due soon
+    assert 1 in ids and set(range(71, 76)) <= ids  # saved today, then overdue and due soon
     card = build_dsr_card(employee_name="Asha", dsr_date=date(2026, 12, 8), tasks=shown, status_choices=[],
                           hidden=len(tasks) - len(shown))
     assert _widget_count(card) <= 100

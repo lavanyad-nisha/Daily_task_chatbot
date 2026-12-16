@@ -40,11 +40,14 @@ from daily_task_bot.domain.chat_cards import (
     NEWTASK_TYPES,
     PAGE_ACTIONS,
     PAGE_BACK,
+    PAGE_DATES,
+    PAGE_DUE,
     PAGE_FINISH,
     PAGE_FUNCTION,
     PAGE_NEWTASK,
     PAGE_NEXT,
     PAGE_OPEN,
+    PAGE_PICK,
     PAGE_REASSIGN,
     PAGE_SAVE,
     REASSIGN_FUNCTION,
@@ -61,8 +64,10 @@ from daily_task_bot.domain.chat_cards import (
     build_new_task_card,
     build_project_list_card,
     build_reassign_card,
+    build_task_dates_card,
     build_task_form_card,
     build_task_page_card,
+    build_task_reassign_card,
     typed_values,
     build_update_card,
     project_sections,
@@ -96,7 +101,7 @@ from daily_task_bot.services.dsr_updates import (
     apply_task_change,
     changed_rows,
 )
-from daily_task_bot.services.openproject_time_sync import push_status_now
+from daily_task_bot.services.openproject_time_sync import push_entry_now
 from daily_task_bot.services.project_catalog import (
     CATALOG,
     client_and_sub,
@@ -313,6 +318,7 @@ def prefill_for(session: Session, employee: Employee, today: date) -> dict[int, 
             "work": e.work_done,
             "remaining": e.remaining_work,
             "remaining_hours": None if e.remaining_hours is None else _fmt_hours(e.remaining_hours),
+            "percent": None if e.percent_complete is None else str(e.percent_complete),
             "status": str(e.new_status_id) if e.new_status_id is not None else None,
         }
         for e in submission.entries
@@ -503,20 +509,30 @@ async def _reassign_task(common: dict[str, Any], session: Session, op_client: An
 # ---- Add a task ---------------------------------------------------------------------------------------------
 
 def _project_label(projects: dict[int, Any], project_id: int) -> str:
-    """A project's name, with its parent's name after it so two projects with similar names can be told apart."""
+    """A sub-project's name after its main project's, "Main project › Sub-project", so the list reads grouped by
+    main project and two sub-projects with similar names can be told apart."""
     project = projects[project_id]
     parent = projects.get(project.parent_id) if project.parent_id else None
-    return f"{project.name} ({parent.name})" if parent else project.name
+    return f"{parent.name} › {project.name}" if parent else project.name
 
 
 async def _member_projects(op_client: Any, employee: Employee) -> list[tuple[int, str]]:
-    """(ID, label) of the projects the employee is a member of, by name. Only these can take a task for them."""
+    """(ID, label) of the sub-projects the employee is a member of. Only these can take a task for them.
+
+    A main project (one with no parent) is never listed: tasks are created in sub-projects only. The label names
+    the main project first, for reference, and the list is sorted by it."""
     ids = await op_client.list_user_project_ids(employee.openproject_user_id)
     projects = {p.id: p for p in await CATALOG.projects(op_client.list_projects)}
     if not ids <= projects.keys():  # a project made in the last hour: read OpenProject once more
         projects = {p.id: p for p in await CATALOG.projects(op_client.list_projects, refresh=True)}
-    return sorted(((pid, _project_label(projects, pid)) for pid in ids if pid in projects),
+    return sorted(((pid, _project_label(projects, pid)) for pid in ids
+                   if pid in projects and projects[pid].parent_id is not None),
                   key=lambda item: (item[1].casefold(), item[0]))
+
+
+async def _is_main_project(op_client: Any, project_id: int) -> bool:
+    projects = {p.id: p for p in await CATALOG.projects(op_client.list_projects)}
+    return project_id in projects and projects[project_id].parent_id is None
 
 
 async def _new_task_card_for(op_client: Any, settings: Settings, employee: Employee, today: date, *,
@@ -535,8 +551,9 @@ async def _new_task_card_for(op_client: Any, settings: Settings, employee: Emplo
         log.warning("project list unavailable for new task: %s", type(exc).__name__)
         return _text("OpenProject could not list your projects. Try again in a moment.")
     if not projects:
-        return _text("You are not a member of any OpenProject project, so I cannot add a task for you. "
-                     "Ask your project manager to add you to the project first.")
+        return _text("You are not a member of any OpenProject sub-project, so I cannot add a task for you. "
+                     "Tasks are added in sub-projects only. Ask your project manager to add you to the "
+                     "sub-project first.")
     return build_new_task_card(employee_name=employee.name, projects=projects, dsr_date=today, from_dsr=from_dsr,
                                typed=typed, note=note)
 
@@ -595,6 +612,14 @@ async def _create_task(values: dict[str, str], session: Session, op_client: Any,
         return False, "Type a title for the task.", None
     if len(title) > 255:
         return False, f"The title is {len(title)} characters. OpenProject allows 255.", None
+    try:
+        due = date.fromisoformat(values.get("due") or "")
+    except ValueError:
+        return False, "Choose a due date. A task cannot be added without one.", None
+    if due < today:
+        return False, f"The due date cannot be before today ({today.isoformat()}).", None
+    if due > date(2100, 12, 31):
+        return False, "The due date must be before 2100.", None
     description = values["description"][:5000]
     hours, problem = _new_task_hours(values)
     if problem:
@@ -603,6 +628,8 @@ async def _create_task(values: dict[str, str], session: Session, op_client: Any,
         members = await _member_projects(op_client, employee)
         labels = dict(members)
         if project_id not in labels:
+            if await _is_main_project(op_client, project_id):
+                return False, "Not added: tasks are added in a sub-project, not in a main project. Choose one.", None
             return False, "Not added: you are not a member of that project.", None
         label = labels[project_id]
         if _already_added_today(session, settings, employee, project_id, title, today):
@@ -614,7 +641,7 @@ async def _create_task(values: dict[str, str], session: Session, op_client: Any,
         note_line = f"Added from Chat by {employee.name}."
         body_text = f"{description}\n\n{note_line}" if description else note_line
         problems = await op_client.validate_new_work_package(
-            project_id, subject=title, type_id=type_id, assignee_id=user_id, start_date=today, due_date=today,
+            project_id, subject=title, type_id=type_id, assignee_id=user_id, start_date=today, due_date=due,
             description=body_text)
         if "assignee" in problems:
             return False, (f"Not added: OpenProject does not let you be assigned tasks in {label}. "
@@ -622,7 +649,7 @@ async def _create_task(values: dict[str, str], session: Session, op_client: Any,
         if problems:
             return False, "Not added: OpenProject did not accept it (" + "; ".join(problems.values())[:200] + ").", None
         new_id = await op_client.create_work_package(
-            project_id, subject=title, type_id=type_id, assignee_id=user_id, start_date=today, due_date=today,
+            project_id, subject=title, type_id=type_id, assignee_id=user_id, start_date=today, due_date=due,
             description=body_text)
     except Exception as exc:
         log.warning("adding a task failed: %s", type(exc).__name__)
@@ -635,7 +662,7 @@ async def _create_task(values: dict[str, str], session: Session, op_client: Any,
     except Exception:  # the task exists; the record must not turn that into an error
         session.rollback()
         log.exception("task #%s added by employee %s was not recorded", new_id, employee.id)
-    lines = [f'✓ Added #{new_id} "{title}" in {label}. It is assigned to you, starts and is due today.']
+    lines = [f'✓ Added #{new_id} "{title}" in {label}. It is assigned to you, starts today and is due {due.strftime("%d %b")}.']
     try:
         after = await op_client.get_work_package(new_id, await op_client.get_statuses())
         if after is None or after.assignee_id != user_id:
@@ -704,7 +731,8 @@ async def _save_page_task(common: dict[str, Any], session: Session, op_client: A
         return False, "Not saved: " + "; ".join(parsed.errors) + "."
     if not entries:
         typed = typed_values(inputs, wp_id)
-        if any(typed[k] for k in ("work", "remaining", "remaining_hours", "status")):
+        if any(typed[k] for k in ("work", "remaining", "remaining_hours", "percent", "remaining_percent",
+                                  "status")):
             return False, ("Not saved: enter the hours worked to save this task. "
                            "Leave every box empty to skip it.")
         if not picked:
@@ -715,10 +743,12 @@ async def _save_page_task(common: dict[str, Any], session: Session, op_client: A
     if entries:
         changes = changed_rows(session, employee, today, [
             TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done, status_id=e.new_status_id,
-                       remaining_work=e.remaining_work, remaining_hours=e.remaining_hours)
+                       remaining_work=e.remaining_work, remaining_hours=e.remaining_hours,
+                       percent_complete=e.percent_complete)
             for e in entries])
         problems = await _validate_tasks(op_client, employee, [c.work_package_id for c in changes], today,
-                                        TaskRules.from_settings(settings))
+                                        TaskRules.from_settings(settings),
+                                        due_picked=frozenset(k for k, v in picked.items() if v[1]))
         if problems:
             return False, "Not saved. " + "; ".join(problems)
         saved, problems = apply_form_rows(
@@ -730,11 +760,9 @@ async def _save_page_task(common: dict[str, Any], session: Session, op_client: A
             return False, "Not saved: " + "; ".join(problems) + "."
         if saved:
             lines.append(f"✓ Saved #{wp_id}.")
-            if immediate_status_enabled(settings) and any(c.status_id is not None for c in changes):
-                pushed = await _push_status_for(session, op_client, settings, employee, today, wp_id,
-                                                now or datetime.now())
-                if pushed:
-                    lines.append(pushed)
+            if immediate_status_enabled(settings):
+                lines += await _push_now_for(session, op_client, settings, employee, today, wp_id,
+                                             now or datetime.now())
         elif explicit:
             lines.append(f"#{wp_id} is already saved. Nothing changed.")
     for line in await apply_date_changes(op_client, settings, employee, picked):
@@ -742,6 +770,24 @@ async def _save_page_task(common: dict[str, Any], session: Session, op_client: A
         if line.startswith("Dates not changed"):
             ok = False
     return ok, "\n".join(lines)
+
+
+async def _opened_card(action: str, op_client: Any, settings: Settings, employee: Employee, today: date,
+                       wp_id: int, note: str = "") -> dict[str, Any]:
+    """The card a task-card button opens: Add a task, the dates, or the list of people to give the task to."""
+    if action == PAGE_NEWTASK:
+        return await _new_task_card_for(op_client, settings, employee, today, from_dsr=True)
+    task = _task_by_id(await task_overview(op_client, employee, settings, today), wp_id)
+    if task is None:
+        return _text(note or f"#{wp_id} is no longer on your list. Type DSR to open today's form.")
+    if action == PAGE_DUE:
+        return build_task_dates_card(employee_name=employee.name, dsr_date=today, task=task,
+                                     openproject_url=settings.openproject_base_url)
+    people = await _assignees_for(op_client, settings, employee, wp_id)
+    if not people:
+        return _text(note or f"No one else can be assigned #{wp_id} in OpenProject.")
+    return build_task_reassign_card(employee_name=employee.name, dsr_date=today, task=task, people=people,
+                                    openproject_url=settings.openproject_base_url, note=note or None)
 
 
 async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, settings: Settings,
@@ -758,15 +804,28 @@ async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, se
     if not raw_task.isdigit() or action not in PAGE_ACTIONS:
         return _text("That action is not available.")
     wp_id = int(raw_task)
-    if action == PAGE_NEWTASK:  # open the Add a task card in place of this card; nothing typed here is saved
-        card = await _new_task_card_for(op_client, settings, employee, today, from_dsr=True)
-        return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **card} if "cardsV2" in card else card
+    if action in (PAGE_NEWTASK, PAGE_DUE, PAGE_PICK):
+        # + Add task, Due date and Reassign open their own card in place of this one. What was typed here is
+        # stored first, as Next does; if that is refused, the person stays on the task with the reason.
+        saved_ok, saved_note = await _save_page_task(common, session, op_client, settings, employee, today, now,
+                                                     wp_id, explicit=False)
+        if saved_ok:
+            card = await _opened_card(action, op_client, settings, employee, today, wp_id)
+            return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **card} if "cardsV2" in card else card
+        listed = (await task_overview(op_client, employee, settings, today)).listed
+        body = await _page_card(op_client, settings, employee, today, listed, prefill_for(session, employee, today),
+                                target_id=wp_id, note=saved_note, note_ok=False,
+                                typed=typed_values(common.get("formInputs") or {}, wp_id))
+        return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **body}
     note, ok = "", True
     position = 0
     if action == PAGE_REASSIGN:  # only this button gives a task away; the typed boxes are not saved
         before = [t.work_package_id for t in (await task_overview(op_client, employee, settings, today)).listed]
         position = before.index(wp_id) if wp_id in before else 0
         ok, note = await _reassign_task(common, session, op_client, settings, employee, today, wp_id)
+        if not ok:  # stay on the Reassign card, with the reason above it
+            card = await _opened_card(PAGE_PICK, op_client, settings, employee, today, wp_id, note)
+            return {"actionResponse": {"type": "UPDATE_MESSAGE"}, **card} if "cardsV2" in card else card
     elif action != PAGE_OPEN:
         ok, note = await _save_page_task(common, session, op_client, settings, employee, today, now, wp_id,
                                          explicit=action == PAGE_SAVE)
@@ -788,7 +847,10 @@ async def _dsr_page(common: dict[str, Any], session: Session, op_client: Any, se
         target = ids[max(ids.index(wp_id) - 1, 0)]
     elif ok and action == PAGE_FINISH:
         summary, target = True, None
-    typed = typed_values(common.get("formInputs") or {}, wp_id) if not ok and target == wp_id else None
+    if action == PAGE_DATES and ok and not note:
+        note = "No date was changed."
+    typed = (typed_values(common.get("formInputs") or {}, wp_id)
+             if not ok and target == wp_id and action not in (PAGE_DATES, PAGE_REASSIGN) else None)
     if summary:
         body = _summary_card(employee, today, listed, prefill, note or None, can_add_task=_can_add_tasks(settings))
     else:
@@ -833,35 +895,64 @@ def immediate_status_enabled(settings: Settings) -> bool:
     return settings.allow_external_writes and not settings.dry_run
 
 
-async def _push_status_for(session: Session, op_client: Any, settings: Settings, employee: Employee,
-                           today: date, work_package_id: int, now: datetime) -> str | None:
-    """Push today's status change for one task now. None when there is nothing to push."""
+async def _push_now_for(session: Session, op_client: Any, settings: Settings, employee: Employee,
+                        today: date, work_package_id: int, now: datetime) -> list[str]:
+    """Send today's saved entry for one task to OpenProject now: the time entry (hours, with the description as
+    its comment), the status and % Complete. One reply line per thing that went out or needs attention; [] when
+    nothing is waiting. What cannot go yet stays queued and the scheduled sync keeps trying."""
     entry = session.scalar(select(DsrEntry).join(DsrSubmission).where(
         DsrSubmission.employee_id == employee.id,
         DsrSubmission.dsr_date == today,
         DsrSubmission.is_current.is_(True),
         DsrEntry.work_package_id == work_package_id,
     ))
-    if entry is None or entry.new_status_id is None:
-        return None
+    if entry is None:
+        return []
     statuses = await op_client.get_statuses()
-    result = await push_status_now(
+    results = await push_entry_now(
         session, entry=entry, client=op_client, statuses=statuses,
-        status_choices=frozenset(settings.dsr_status_choices), now=now,
+        status_choices=frozenset(settings.dsr_status_choices),
+        time_activity_id=settings.openproject_time_activity_id,
+        completed_status_ids=frozenset(settings.completed_status_ids), now=now,
     )
-    if result is None:
-        return None
     task = f"#{work_package_id}"
-    if result.action in ("updated", "reused"):
-        name = statuses[entry.new_status_id].name if entry.new_status_id in statuses else entry.new_status_id
-        return f"Updated in OpenProject: {task} is now {name}."
-    if result.action == "retry_wait":
-        return f"Saved. OpenProject was unavailable, so {task} will be retried automatically."
-    if result.action == "needs_review":
-        return f"Saved, but {task} needs review in OpenProject: {result.detail}"
-    if result.action == "failed_permanent":
-        return f"Saved, but OpenProject did not accept the status for {task}: {result.detail}"
-    return f"Saved. Status for {task}: {result.action}."
+    lines: list[str] = []
+    for result in results:
+        line = _result_line(result, task, statuses, entry)
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _result_line(result: Any, task: str, statuses: dict[int, Any], entry: DsrEntry) -> str | None:
+    kind = result.target
+    if kind == "openproject_status":
+        if result.action in ("updated", "reused"):
+            name = statuses[entry.new_status_id].name if entry.new_status_id in statuses else entry.new_status_id
+            return f"Updated in OpenProject: {task} is now {name}."
+        if result.action == "retry_wait":
+            return f"Saved. OpenProject was unavailable, so the status of {task} will be retried automatically."
+        if result.action == "needs_review":
+            return f"Saved, but the status of {task} needs review in OpenProject: {result.detail}"
+        if result.action == "failed_permanent":
+            return f"Saved, but OpenProject did not accept the status for {task}: {result.detail}"
+        return f"Saved. Status for {task}: {result.action}."
+    if kind == "openproject_time":
+        if result.action in ("posted", "reused"):
+            return f"Updated in OpenProject: {task} time logged with your description."
+        if result.action == "retry_wait":
+            return f"Saved. OpenProject was unavailable, so the hours for {task} will be retried automatically."
+        if result.action in ("needs_review", "failed_permanent"):
+            return f"Saved, but the hours for {task} need review before they reach OpenProject: {result.detail}"
+        return None
+    if kind == "openproject_progress":
+        if result.action == "updated":
+            return f"Updated in OpenProject: {task} progress."
+        if result.action == "retry_wait":
+            return None  # waiting for the time entry or the status; the scheduled sync finishes it
+        if result.action in ("needs_review", "failed_permanent"):
+            return f"Saved, but the progress of {task} needs review in OpenProject: {result.detail}"
+    return None
 
 
 async def apply_date_changes(op_client: Any, settings: Settings, employee: Employee,
@@ -1191,7 +1282,9 @@ async def _list_items(word: str, *, session: Session, op_client: Any, space_id: 
 
 
 async def _validate_tasks(op_client: Any, employee: Employee, work_package_ids: list[int], today: date,
-                         rules: TaskRules | None = None) -> list[str]:
+                         rules: TaskRules | None = None, due_picked: frozenset[int] = frozenset()) -> list[str]:
+    """Why hours cannot be saved on these tasks, one text per problem. `due_picked` lists tasks whose due date
+    is being set in the same request, which counts as having one."""
     rules = rules or TaskRules()
     statuses = await op_client.get_statuses()
     problems: list[str] = []
@@ -1205,6 +1298,9 @@ async def _validate_tasks(op_client: Any, employee: Employee, work_package_ids: 
             problems.append(f"#{wp_id} is not assigned to you")
         elif is_completed(detail, rules):
             problems.append(f"#{wp_id} is already completed")
+        elif rules.require_due_date and detail.due_date is None and wp_id not in due_picked:
+            problems.append(f"#{wp_id} has no due date. Set one first (the Due date button, or type "
+                            f"DUE {wp_id}), then save the hours")
     return problems
 
 
@@ -1219,11 +1315,11 @@ async def _save_change(session: Session, op_client: Any, settings: Settings, emp
         allowed_status_ids=frozenset(settings.dsr_status_choices),
         go_live=settings.dsr_go_live_date, now=now or datetime.now(),
     )
-    if change.status_id is not None and immediate_status_enabled(settings):
-        pushed = await _push_status_for(session, op_client, settings, employee, today,
-                                        change.work_package_id, now or datetime.now())
-        if pushed is not None:
-            return pushed
+    if message.startswith("Saved task #") and immediate_status_enabled(settings):
+        lines = await _push_now_for(session, op_client, settings, employee, today,
+                                    change.work_package_id, now or datetime.now())
+        if lines:
+            return f"Saved task #{change.work_package_id}.\n" + "\n".join(lines)
     return message
 
 
@@ -1394,6 +1490,9 @@ async def handle_chat_event(
                 return _text("That task is not one of your open tasks. Type TASKS to see the numbers.")
             wp_id = chosen.work_package_id
             if command.name == "UPDATE":
+                if settings.require_due_date and chosen.due_date is None:
+                    return _text(f"Not saved: #{wp_id} has no due date. Set one first (type DUE {wp_id}), "
+                                 "then send the hours again.")
                 change = TaskChange(wp_id, hours=command.args["hours"], work_done=command.args["work"])
             else:
                 change = TaskChange(wp_id, status_id=command.args["status_id"])
@@ -1433,12 +1532,13 @@ async def handle_chat_event(
         changes = changed_rows(session, employee, today, [
             TaskChange(e.work_package_id, hours=e.hours, work_done=e.work_done,
                        status_id=e.new_status_id, remaining_work=e.remaining_work,
-                       remaining_hours=e.remaining_hours)
+                       remaining_hours=e.remaining_hours, percent_complete=e.percent_complete)
             for e in parsed.entries])
         # Only rows that change are checked: a row saved earlier today and left as it was must not
         # block the new rows, even if that task was closed or reassigned since.
         problems = await _validate_tasks(op_client, employee, [c.work_package_id for c in changes], today,
-                                        TaskRules.from_settings(settings))
+                                        TaskRules.from_settings(settings),
+                                        due_picked=frozenset(k for k, v in parsed.picked_dates.items() if v[1]))
         if problems:
             return _text("Nothing was recorded. " + "; ".join(problems))
         saved, problems = apply_form_rows(
@@ -1455,13 +1555,10 @@ async def handle_chat_event(
         if problems:
             reply += " Not saved: " + "; ".join(problems) + "."
         if immediate_status_enabled(settings):
-            with_status = {c.work_package_id for c in changes if c.status_id is not None}
             for wp_id in saved:
-                if wp_id in with_status:
-                    pushed = await _push_status_for(session, op_client, settings, employee, today,
-                                                    wp_id, now or datetime.now())
-                    if pushed:
-                        reply += f"\n{pushed}"
+                for line in await _push_now_for(session, op_client, settings, employee, today, wp_id,
+                                                now or datetime.now()):
+                    reply += f"\n{line}"
         for line in await apply_date_changes(op_client, settings, employee, parsed.picked_dates):
             reply += f"\n{line}"
         blank = await blank_tasks_for(session, op_client, settings, employee, today)

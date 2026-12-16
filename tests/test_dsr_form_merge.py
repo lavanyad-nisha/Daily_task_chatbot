@@ -13,6 +13,7 @@ from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from cardutil import flat_widgets
 from daily_task_bot.clients.openproject import Status, WorkPackageDetail
 from daily_task_bot.config import Settings, get_settings
 from daily_task_bot.db.engine import assert_test_database, make_engine
@@ -90,12 +91,12 @@ def _run(session, event):
 
 
 def _text_inputs(card):
-    widgets = [w for section in card["cardsV2"][0]["card"]["sections"] for w in section.get("widgets", [])]
+    widgets = flat_widgets(card)
     return {w["textInput"]["name"]: w["textInput"] for w in widgets if "textInput" in w}
 
 
 def _selected_status(card, wp):
-    widgets = [w for section in card["cardsV2"][0]["card"]["sections"] for w in section.get("widgets", [])]
+    widgets = flat_widgets(card)
     box = next(w["selectionInput"] for w in widgets if w.get("selectionInput", {}).get("name") == status_field(wp))
     return next(item["value"] for item in box["items"] if item["selected"])
 

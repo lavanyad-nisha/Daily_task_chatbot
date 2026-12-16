@@ -39,11 +39,13 @@ class _Task(Protocol):
 class TaskRules:
     completed_status_ids: frozenset[int] = DEFAULT_COMPLETED_STATUS_IDS
     window_days: int = DEFAULT_WINDOW_DAYS  # today plus the next (window_days - 1) days
+    require_due_date: bool = True  # hours are not accepted on a task that has no due date
 
     @classmethod
     def from_settings(cls, settings: Any) -> "TaskRules":
         return cls(completed_status_ids=frozenset(settings.completed_status_ids),
-                   window_days=int(getattr(settings, "task_window_days", DEFAULT_WINDOW_DAYS)))
+                   window_days=int(getattr(settings, "task_window_days", DEFAULT_WINDOW_DAYS)),
+                   require_due_date=bool(getattr(settings, "require_due_date", True)))
 
 
 DEFAULT_RULES = TaskRules()

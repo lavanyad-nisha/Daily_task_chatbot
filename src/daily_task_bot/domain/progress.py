@@ -46,31 +46,41 @@ class RemainingAboveWork(Exception):
 
 @dataclass(frozen=True)
 class ProgressValues:
-    work_hours: Decimal
-    remaining_hours: Decimal
+    """work_hours and remaining_hours are None when only % Complete is written (a Completed % was typed and no
+    pending hours)."""
+    work_hours: Decimal | None
+    remaining_hours: Decimal | None
     percent: int
 
 
 def progress_values(*, spent_hours: Decimal, remaining_hours: Decimal | None,
-                    completed: bool, estimate: Decimal | None = None) -> ProgressValues | None:
+                    completed: bool, estimate: Decimal | None = None,
+                    percent: int | None = None) -> ProgressValues | None:
     """What to write, or None when there is nothing to write. An estimate already set is kept.
+
+    `percent` is the Completed % the employee typed. It is the % Complete that is written, except that a
+    completed status always means 100. With a typed percent and no remaining hours only the percent is written.
 
     Raises RemainingAboveWork when the remaining hours do not fit in that estimate."""
     if completed:
         remaining = Decimal(0)
+        percent = None  # a completed status is 100 %, whatever was typed
     elif remaining_hours is None:
-        return None
+        if percent is None:
+            return None
+        return ProgressValues(work_hours=None, remaining_hours=None, percent=max(0, min(100, percent)))
     else:
         remaining = remaining_hours
     work = estimate if estimate else spent_hours + remaining
     if remaining > work:
         raise RemainingAboveWork
-    if remaining == 0:
-        percent = 100
-    elif work <= 0:
-        percent = 0
-    else:
-        percent = min(99, int(((work - remaining) / work * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)))
+    if percent is None:  # not typed: worked out from the hours
+        if remaining == 0:
+            percent = 100
+        elif work <= 0:
+            percent = 0
+        else:
+            percent = min(99, int(((work - remaining) / work * 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)))
     return ProgressValues(work_hours=work, remaining_hours=remaining, percent=max(0, min(100, percent)))
 
 

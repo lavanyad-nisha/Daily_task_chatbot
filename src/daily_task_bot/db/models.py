@@ -26,6 +26,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -223,6 +224,8 @@ class DsrEntry(Base):
         CheckConstraint("new_status_id IS NULL OR new_status_id > 0", name="status_id_positive"),
         CheckConstraint("remaining_hours IS NULL OR (remaining_hours >= 0 AND remaining_hours <= 9999)",
                         name="remaining_hours_range"),
+        CheckConstraint("percent_complete IS NULL OR (percent_complete >= 0 AND percent_complete <= 100)",
+                        name="percent_complete_range"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -238,6 +241,8 @@ class DsrEntry(Base):
     # Hours left on the task, as a number. When set, the sync writes OpenProject's Work, Remaining work
     # and % Complete from it. The free-text remaining_work above is only a note.
     remaining_hours: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    # Completed % the employee typed. When set, it is the % Complete written to OpenProject.
+    percent_complete: Mapped[int | None] = mapped_column(SmallInteger)
     # Optional status the employee chose for this task. Must be in the configured choice list.
     new_status_id: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(

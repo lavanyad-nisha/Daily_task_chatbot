@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     # the write. Needs DTB_DSR_FORM_STYLE=pages and live writes.
     reassign_enabled: bool = False
 
+    # A task must have a due date before hours can be saved on it (set it with the Due date button or DUE [task]).
+    # Turn off only to go back to accepting hours on tasks without one.
+    require_due_date: bool = True
+
     # Adding a task from Chat (NEWTASK, and an Add a task button on the DSR card): the bot creates a work package in
     # OpenProject, assigned to the employee. Off until the TL approves the write. Needs live writes.
     create_tasks_enabled: bool = False

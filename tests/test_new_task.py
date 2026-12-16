@@ -6,7 +6,7 @@ Offline: a fake OpenProject (and respx for the client's own requests) and a roll
 import argparse
 import asyncio
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,7 @@ from alembic.config import Config
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
+from cardutil import flat_widgets
 from daily_task_bot.api.addon import ACTION_PARAM, KNOWN_ACTIONS, to_addon_response
 from daily_task_bot.clients.openproject import (
     OpenProjectClient,
@@ -37,6 +38,7 @@ from daily_task_bot.domain.chat_cards import (
     NT_DESC,
     NT_HOURS,
     NT_PROJECT,
+    NT_DUE,
     NT_TITLE,
     NT_TYPE,
     NT_WORK,
@@ -61,10 +63,11 @@ NOW = datetime(2026, 12, 15, 10, 0, tzinfo=TZ)
 TODAY = date(2026, 12, 15)
 ME = 42
 CHAT_USER = "users/700042"
-CLIENT_ID, PRISM, MAQ_QA, SERVICE_DESK, NOT_MINE = 18, 46, 39, 22, 99
+CLIENT_ID, PRISM, MAQ_QA, SERVICE_DESK, NOT_MINE, SERVICE_SUB = 18, 46, 39, 22, 99, 23
 PROJECTS = [ProjectRecord(CLIENT_ID, "L&T Valves", None), ProjectRecord(PRISM, "L&TV_PRISM_Support", CLIENT_ID),
             ProjectRecord(MAQ_QA, "L&TV_MAQ_QA", CLIENT_ID), ProjectRecord(SERVICE_DESK, "TYN_Service Desk", None),
-            ProjectRecord(NOT_MINE, "Someone Else's Project", None)]
+            ProjectRecord(NOT_MINE, "Someone Else's Project", SERVICE_DESK),
+            ProjectRecord(SERVICE_SUB, "TYN_Support_QA", SERVICE_DESK)]
 TYPES = [(1, "Task"), (5, "Epic"), (6, "User story"), (7, "Bug")]
 
 
@@ -161,7 +164,7 @@ def test_newtask_and_addtask_open_the_card_and_words_after_them_become_the_title
 
 
 def _widgets(card):
-    return [w for s in card["cardsV2"][0]["card"]["sections"] for w in s.get("widgets", [])]
+    return flat_widgets(card)
 
 
 def _boxes(card):
@@ -170,7 +173,7 @@ def _boxes(card):
 
 
 def _card(**kw):
-    base = {"employee_name": "Lavanya", "projects": [(PRISM, "L&TV_PRISM_Support (L&T Valves)")], "dsr_date": TODAY,
+    base = {"employee_name": "Lavanya", "projects": [(PRISM, "L&T Valves › L&TV_PRISM_Support")], "dsr_date": TODAY,
             "from_dsr": False}
     base.update(kw)
     return build_new_task_card(**base)
@@ -178,7 +181,7 @@ def _card(**kw):
 
 def test_the_card_has_a_project_dropdown_a_type_dropdown_and_the_text_boxes():
     boxes = _boxes(_card())
-    assert [i["text"] for i in boxes[NT_PROJECT]["items"]] == ["Choose a project", "L&TV_PRISM_Support (L&T Valves)"]
+    assert [i["text"] for i in boxes[NT_PROJECT]["items"]] == ["Choose a project", "L&T Valves › L&TV_PRISM_Support"]
     assert boxes[NT_PROJECT]["items"][0]["selected"] and boxes[NT_PROJECT]["type"] == "DROPDOWN"
     assert [i["value"] for i in boxes[NT_TYPE]["items"]] == list(NEWTASK_TYPES) == ["Task", "Bug", "User story"]
     assert [i["selected"] for i in boxes[NT_TYPE]["items"]] == [True, False, False]  # Task is the default
@@ -197,8 +200,8 @@ def test_typed_values_stay_in_the_boxes_after_a_refusal():
 def test_create_and_cancel_carry_where_the_card_was_opened_from():
     for from_dsr, flag in ((True, "1"), (False, "0")):
         buttons = [b for w in _widgets(_card(from_dsr=from_dsr)) if "buttonList" in w for b in w["buttonList"]["buttons"]]
-        assert [b["text"] for b in buttons] == ["Create task", "Cancel"]
-        for button, do in zip(buttons, ("create", "cancel")):
+        assert [b["text"] for b in buttons] == ["Cancel", "Create task"]  # the main button in the right corner
+        for button, do in zip(buttons, ("cancel", "create")):
             action = button["onClick"]["action"]
             params = {p["key"]: p["value"] for p in action["parameters"]}
             assert action["function"] == NEWTASK_FUNCTION
@@ -220,15 +223,16 @@ def test_the_add_a_task_button_is_on_the_task_card_and_summary_only_when_allowed
     def labels(card):
         return [b["text"] for w in _widgets(card) if "buttonList" in w for b in w["buttonList"]["buttons"]]
 
-    assert "+ Add a task" not in labels(page())
-    assert "+ Add a task" in labels(page(can_add_task=True))
-    last = page(can_add_task=True)["cardsV2"][0]["card"]["sections"][-1]["widgets"][0]["buttonList"]["buttons"]
-    assert last[-1]["text"] == "Next"  # the navigation row stays last
+    assert "+ Add task" not in labels(page())
+    assert "+ Add task" in labels(page(can_add_task=True))
+    sections = page(can_add_task=True)["cardsV2"][0]["card"]["sections"]
+    assert [b["text"] for b in sections[-2]["widgets"][0]["buttonList"]["buttons"]] == ["Due date", "+ Add task"]
+    assert [b["text"] for b in sections[-1]["widgets"][0]["buttonList"]["buttons"]] == ["Next", "Save"]
     summary = build_dsr_summary_card(employee_name="L", dsr_date=TODAY, total=0, saved_count=0, missing=[],
                                      last_task_id=None, can_add_task=True)
     [button] = [b for w in _widgets(summary) if "buttonList" in w for b in w["buttonList"]["buttons"]]
     params = {p["key"]: p["value"] for p in button["onClick"]["action"]["parameters"]}
-    assert button["text"] == "+ Add a task" and params["do"] == PAGE_NEWTASK and params["task"] == "0"
+    assert button["text"] == "+ Add task" and params["do"] == PAGE_NEWTASK and params["task"] == "0"
 
 
 def test_the_buttons_survive_the_add_on_wrapper():
@@ -245,7 +249,7 @@ def test_the_buttons_survive_the_add_on_wrapper():
 class FakeOpenProject:
     def __init__(self):
         self.member_of = {PRISM, MAQ_QA}
-        self.types = {PRISM: list(TYPES), MAQ_QA: list(TYPES), SERVICE_DESK: [(21, "IT Support")]}
+        self.types = {PRISM: list(TYPES), MAQ_QA: list(TYPES), SERVICE_SUB: [(21, "IT Support")]}
         self.problems: dict[str, str] = {}
         self.created: list[dict] = []
         self.next_id = 3500
@@ -315,12 +319,17 @@ def _message(text):
     return {"type": "MESSAGE", "user": {"name": CHAT_USER}, "space": SPACE, "message": {"text": text}}
 
 
-def _inputs(**kw):
+def _inputs(due=TODAY, **kw):
+    """The card's boxes. `due` is the date picked (today unless given); None leaves the picker empty."""
     values = {NT_PROJECT: str(PRISM), NT_TYPE: "Task", NT_TITLE: "BRD discussion for L&T phase 2", NT_DESC: "",
               NT_HOURS: "", NT_WORK: ""}
     values.update({{"project": NT_PROJECT, "type": NT_TYPE, "title": NT_TITLE, "description": NT_DESC,
                     "hours": NT_HOURS, "work": NT_WORK}[k]: v for k, v in kw.items()})
-    return {name: {"stringInputs": {"value": [value]}} for name, value in values.items()}
+    inputs = {name: {"stringInputs": {"value": [value]}} for name, value in values.items()}
+    if due is not None:
+        inputs[NT_DUE] = {"dateInput": {"msSinceEpoch": str(int(
+            datetime(due.year, due.month, due.day, tzinfo=UTC).timestamp() * 1000))}}
+    return inputs
 
 
 def _create(do="create", from_dsr="0", day=TODAY, **kw):
@@ -400,8 +409,29 @@ def test_the_migration_creates_the_task_creation_record(engine):
 def test_newtask_lists_only_projects_the_employee_belongs_to_by_name(chat):
     card = chat.send(_message("NEWTASK"))
     items = [i["text"] for i in _boxes(card)[NT_PROJECT]["items"]]
-    assert items == ["Choose a project", "L&TV_MAQ_QA (L&T Valves)", "L&TV_PRISM_Support (L&T Valves)"]
+    assert items == ["Choose a project", "L&T Valves › L&TV_MAQ_QA", "L&T Valves › L&TV_PRISM_Support"]
     assert "Someone Else's Project" not in _text(card)
+
+
+@pytestmark_db
+def test_a_main_project_is_never_offered_even_when_the_person_is_a_member(chat):
+    chat.op.member_of = {CLIENT_ID, SERVICE_DESK, PRISM}  # two main projects and one sub-project
+    items = [i["text"] for i in _boxes(chat.send(_message("NEWTASK")))[NT_PROJECT]["items"]]
+    assert items == ["Choose a project", "L&T Valves › L&TV_PRISM_Support"]
+    assert "TYN_Service Desk" not in " ".join(items)
+
+
+@pytestmark_db
+def test_a_person_only_in_main_projects_is_told_tasks_go_in_sub_projects(chat):
+    chat.op.member_of = {CLIENT_ID, SERVICE_DESK}
+    assert "sub-project" in chat.send(_message("NEWTASK"))["text"]
+
+
+@pytestmark_db
+def test_a_main_project_posted_by_hand_is_refused_and_nothing_is_created(chat):
+    chat.op.member_of = {CLIENT_ID, PRISM}
+    reply = _text(chat.send(_create(project=str(CLIENT_ID))))
+    assert "sub-project, not in a main project" in reply and chat.op.created == []
 
 
 @pytestmark_db
@@ -422,7 +452,7 @@ def test_nothing_is_offered_while_the_feature_or_live_writes_are_off(chat):
 @pytestmark_db
 def test_a_person_in_no_project_is_told_to_ask_their_project_manager(chat):
     chat.op.member_of = set()
-    assert "not a member of any OpenProject project" in chat.send(_message("NEWTASK"))["text"]
+    assert "not a member of any OpenProject sub-project" in chat.send(_message("NEWTASK"))["text"]
 
 
 @pytestmark_db
@@ -439,14 +469,14 @@ def test_the_dsr_card_offers_the_button_only_when_adding_is_on(chat):
     on = chat.send(_message("DSR"))
     off = chat.send(_message("DSR"), create_tasks_enabled=False)
     labels = lambda card: [b["text"] for w in _widgets(card) if "buttonList" in w for b in w["buttonList"]["buttons"]]
-    assert "+ Add a task" in labels(on) and "+ Add a task" not in labels(off)
+    assert "+ Add task" in labels(on) and "+ Add task" not in labels(off)
 
 
 @pytestmark_db
 def test_a_person_with_no_tasks_still_gets_the_button_on_the_dsr_summary(chat):
     card = chat.send(_message("DSR"))
     labels = [b["text"] for w in _widgets(card) if "buttonList" in w for b in w["buttonList"]["buttons"]]
-    assert labels == ["+ Add a task"]
+    assert labels == ["+ Add task"]
 
 
 @pytestmark_db
@@ -476,6 +506,35 @@ def test_create_adds_the_task_for_the_employee_starting_and_due_today(chat):
     [record] = chat.records()
     assert (record.work_package_id, record.project_id, record.task_type, record.subject) == (
         3500, PRISM, "Task", "BRD discussion for L&T phase 2")
+
+
+@pytestmark_db
+def test_the_due_date_picked_on_the_card_is_the_one_created(chat):
+    later = TODAY + timedelta(days=9)
+    reply = chat.send(_create(due=later))
+    [made] = chat.op.created
+    assert (made["start"], made["due"]) == (TODAY, later)
+    assert f"is due {later.strftime('%d %b')}" in _text(reply)
+
+
+@pytestmark_db
+def test_a_task_cannot_be_added_without_a_due_date(chat):
+    reply = _text(chat.send(_create(due=None)))
+    assert "Choose a due date" in reply and chat.op.created == []
+
+
+@pytestmark_db
+def test_a_due_date_before_today_is_refused(chat):
+    reply = _text(chat.send(_create(due=TODAY - timedelta(days=1))))
+    assert "cannot be before today" in reply and chat.op.created == []
+
+
+def test_the_card_has_a_required_due_date_picker_that_starts_on_today():
+    widgets = _widgets(_card())
+    [picker] = [w["dateTimePicker"] for w in widgets if "dateTimePicker" in w]
+    assert picker["name"] == NT_DUE and "required" in picker["label"]
+    assert picker["valueMsEpoch"] == str(int(datetime(TODAY.year, TODAY.month, TODAY.day,
+                                                      tzinfo=UTC).timestamp() * 1000))
 
 
 @pytestmark_db
@@ -530,8 +589,8 @@ def test_a_project_the_person_does_not_belong_to_is_refused_even_if_the_form_nam
 
 @pytestmark_db
 def test_a_project_without_the_chosen_type_is_refused(chat):
-    chat.op.member_of = {SERVICE_DESK}
-    assert "does not use the type Task" in _text(chat.send(_create(project=str(SERVICE_DESK))))
+    chat.op.member_of = {SERVICE_SUB}
+    assert "does not use the type Task" in _text(chat.send(_create(project=str(SERVICE_SUB))))
     assert chat.op.created == []
 
 
