@@ -4,13 +4,11 @@ Dry run is the default. A message is sent only when external writes are allowed 
 Each space gets one message per employee per day, listing only the entries routed to that space.
 Entries without a route are not posted; they are returned for review.
 
-The message is a card titled "DSR 8-12-2026" (the employee's name under it), with one section per project. Each
-task is its title, what was done and its status: no hours and no task numbers. The plain text version of the same
-post is kept as the fallback text, which Chat shows in notifications and wherever a card cannot be shown.
+The message is plain text, like a hand-written status update: "DSR 16-12-2026" and the employee's name, then each
+project in bold with one bullet per sentence of what was done. No hours, no task numbers, no status lines.
 """
 
-import html
-import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -26,8 +24,6 @@ class PostPlan:
     label: str
     text: str
     work_package_ids: tuple[int, ...]
-    card: dict[str, Any] | None = None  # the structured version of the post; None when it would be too large
-
 
 
 @dataclass(frozen=True)
@@ -52,55 +48,25 @@ def _description(line: PreviewLine, summaries: dict[int, str]) -> str | None:
     return summaries.get(line.work_package_id, line.work_done).strip() or None
 
 
-def _line_text(line: PreviewLine, summaries: dict[int, str]) -> str:
-    parts = [_title(line)]
+# A new sentence, but not after a list number ("1. Fixed") or a short form ("Dr. Rao", "No. 5").
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])(?<!\b\d\.)(?<!\b\d\d\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)"
+                             r"(?<!\bNo\.)(?<!\bvs\.)\s+(?=[A-Z0-9])")
+_LIST_MARK = re.compile(r"^\s*(?:[-*•–]|\d{1,2}[.)])\s+")  # the person's own bullet or number, replaced by ours
+
+
+def _plain(text: str) -> str:
+    """One line of typed text. Chat reads <...> as a link or a mention, so <users/all> would notify the space."""
+    return " ".join(text.replace("<", "‹").replace(">", "›").split())
+
+
+def _bullets(line: PreviewLine, summaries: dict[int, str]) -> list[str]:
+    """One bullet per line or sentence of the description. A task with no description (a status change made in
+    OpenProject) shows its title, so it is still mentioned."""
     description = _description(line, summaries)
-    if description:
-        parts.append(description)
-    if line.status:
-        parts.append(f"Status: {line.status}")
-    return "\n".join(parts)
-
-
-MAX_CARD_WIDGETS = 90  # Chat allows 100 per card
-MAX_CARD_BYTES = 28_000  # Chat allows 32,000
-GREY = "#5F6368"
-
-
-def _esc(text: str) -> str:
-    return html.escape(text, quote=False)
-
-
-def _grey(text: str) -> str:
-    return f'<font color="{GREY}"><i>{_esc(text[:1].upper() + text[1:])}</i></font>'
-
-
-def _task_block(line: PreviewLine, summaries: dict[int, str]) -> str:
-    block = f"<b>{_esc(_title(line))}</b>"
-    description = _description(line, summaries)
-    if description:
-        block += "<br>" + "<br>".join(_esc(part) for part in description.splitlines() if part.strip())
-    if line.status:
-        block += f"<br>{_grey('Status: ' + line.status)}"
-    return block
-
-
-def build_post_card(employee_name: str, dsr_date: date, projects: Mapping[str | None, Sequence[PreviewLine]],
-                    summaries: dict[int, str]) -> dict[str, Any] | None:
-    """The post as a card, or None when it would not fit one (the plain text is posted instead)."""
-    sections: list[dict[str, Any]] = []
-    for heading, group in projects.items():
-        widgets: list[dict[str, Any]] = []
-        for line in group:
-            if widgets:
-                widgets.append({"divider": {}})
-            widgets.append({"textParagraph": {"text": _task_block(line, summaries)}})
-        sections.append({"header": heading or "Other", "widgets": widgets})
-    card = {"header": {"title": dsr_title(dsr_date), "subtitle": employee_name}, "sections": sections}
-    widget_count = sum(len(section["widgets"]) for section in sections)
-    if widget_count > MAX_CARD_WIDGETS or len(json.dumps(card).encode("utf-8")) > MAX_CARD_BYTES:
-        return None
-    return card
+    if not description:
+        return [_plain(_title(line))]
+    parts = [_LIST_MARK.sub("", piece) for row in description.splitlines() for piece in _SENTENCE_BREAK.split(row)]
+    return [_plain(part) for part in parts if part.strip()]
 
 
 def plan_routed_posts(
@@ -127,31 +93,16 @@ def plan_routed_posts(
             projects.setdefault(line.project, []).append(line)
         for heading, group in projects.items():
             body.append("")
-            if heading:  # the project is named once; the tasks under it carry no project label
-                body.append(f"*{heading}*")
-            body.append("\n\n".join(_line_text(line, summaries) for line in group))
+            if heading:
+                body.append(f"*{_plain(heading)}*")
+            body.extend(f"- {bullet}" for line in group for bullet in _bullets(line, summaries))
         posts.append(PostPlan(
             space_id=space,
             label=result.labels[space],
             text="\n".join(body),
             work_package_ids=tuple(line.work_package_id for line in entries),
-            card=build_post_card(employee_name, dsr_date, projects, summaries),
         ))
     return PostingPlan(posts=posts, flagged=result.flagged)
-
-
-async def _post(gchat: Any, plan: PostPlan) -> dict[str, Any]:
-    """Post the card. Chat answers 400 when it rejects a card and posts nothing, so only then is the plain
-    text posted instead, which cannot make a duplicate."""
-    if plan.card is None:
-        return await gchat.post_message(plan.space_id, plan.text)
-    body = {"cardsV2": [{"cardId": "daily-update", "card": plan.card}], "fallbackText": plan.text}
-    try:
-        return await gchat.post_card(plan.space_id, body)
-    except Exception as exc:
-        if getattr(getattr(exc, "response", None), "status_code", None) != 400:
-            raise
-        return await gchat.post_message(plan.space_id, plan.text)
 
 
 async def send_plans(gchat: Any, plans: Sequence[PostPlan], *, allow_writes: bool, dry_run: bool) -> list[dict]:
@@ -164,7 +115,7 @@ async def send_plans(gchat: Any, plans: Sequence[PostPlan], *, allow_writes: boo
             outcomes.append({**base, "action": "would_post"})
             continue
         try:
-            response = await _post(gchat, plan)
+            response = await gchat.post_message(plan.space_id, plan.text)
             outcomes.append({**base, "action": "posted", "message": response.get("name")})
         except Exception as exc:  # isolate per space; keep only the error type name
             outcomes.append({**base, "action": "failed", "error": type(exc).__name__})
