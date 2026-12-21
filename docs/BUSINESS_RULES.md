@@ -414,18 +414,11 @@ Needs the TL's approval: it widens the write rule from status and progress field
   or more spaces is `ambiguous`. Neither is guessed.
 - **Flagged entries are held for review.** They do not stop routed entries.
 - **`PREVIEW` shows the routing** of today's saved entries, grouped by space. It sends nothing.
-- **The post is a card, one per employee per space per day.** Title: "DSR 8-12-2026" (day-month-year), with the
-  employee's name under it. Then one section per project, named once as its heading, with a block for each task:
-  the task title in bold, the summary of the work the employee wrote for it, and, in grey, its status ("Status: In
-  progress": the status chosen in the DSR, else the task's current one). **No hours and no task numbers.** A task
-  whose status was changed directly in OpenProject shows its title and the new status only. Tasks are separated by a
-  line.
-- **Tasks with no update are not mentioned.** The post lists only what was reported or changed that day. The same
-  text is sent as plain
-  fallback text, which Chat shows in notifications. Work text is escaped, so it cannot change the layout. A post
-  too big for one card (over 90 widgets or 28,000 bytes) goes out as plain text instead, and so does one Chat
-  rejects with a 400 (it posts nothing then, so there is no duplicate). The `UPDATE [task]` form also shows the
-  task's project.
+- **The post is a plain message, one per employee per space per day.** First line: "DSR 16-12-2026"
+  (day-month-year) in bold and the employee's name. Then each project in bold, once, with one bullet per sentence of
+  the summary the employee wrote for its tasks. **No hours, no task numbers, no task titles and no status lines.**
+  A task whose status was changed directly in OpenProject has no text, so its title is shown as the bullet.
+- **Tasks with no update are not mentioned.** The post lists only what was reported or changed that day.
 - **Changes made in OpenProject count too.** When an employee changes a task's status directly in OpenProject
   (not through Chat), the evening post includes it: `#2232: status changed in OpenProject from On hold to
   Tested`, routed like any DSR entry. A task that is also in the DSR shows once, with the change in brackets

@@ -251,7 +251,7 @@ def test_status_change_made_in_openproject_is_posted_with_the_dsr(world):
     report = asyncio.run(run_routing_cycle(world["factory"], _settings(dry_run=False), op, chat,
                                            now=NOW_DUE, summarizer=None))
     assert report["posted"] == 1
-    assert "Export\nStatus: Tested" in chat.posts[0][1]
+    assert "- Export" in chat.posts[0][1] and "Status" not in chat.posts[0][1]
     assert "Login UAT passed on staging." in chat.posts[0][1] and "#702" not in chat.posts[0][1]
 
 

@@ -59,10 +59,10 @@ def test_merge_adds_a_line_for_tasks_not_in_the_dsr_and_a_note_for_those_in_it()
                              project_spaces={10: "spaces/A"}, labels={"spaces/A": "A"})
     assert merged[1].status == "In progress" and merged[1].task_title == "Export"
     assert plan.posts[0].text.splitlines()[1:] == [
-        "", "Task", "Login UAT passed.", "", "Export", "Status: In progress"]  # the changed task: title and status
+        "", "- Login UAT passed.", "- Export"]  # the changed task has no text: its title is the bullet
 
 
-def test_post_names_each_project_once_with_the_task_names_under_it():
+def test_post_names_each_project_once_with_a_bullet_per_sentence():
     lines = [
         PreviewLine(1, 5, Decimal("2"), "Built it.", task_title="Setup build", project="GPL › Phase 2"),
         PreviewLine(2, 5, Decimal("1"), "Wrote docs.", task_title="Docs", project="GPL › Phase 2"),
@@ -72,8 +72,8 @@ def test_post_names_each_project_once_with_the_task_names_under_it():
                              project_spaces={5: "spaces/A", 6: "spaces/A"}, labels={"spaces/A": "A"})
     assert plan.posts[0].text.splitlines() == [
         "*DSR 4-12-2026* · Asha",
-        "", "*GPL › Phase 2*", "Setup build", "Built it.", "", "Docs", "Wrote docs.",
-        "", "*GPL*", "Login bug", "Fixed login."]
+        "", "*GPL › Phase 2*", "- Built it.", "- Wrote docs.",
+        "", "*GPL*", "- Fixed login."]
 
 
 def test_client_is_the_top_level_project():
