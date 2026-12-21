@@ -4,6 +4,8 @@ import asyncio
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from daily_task_bot.domain.routing import Route
 from daily_task_bot.services.dsr_preview import PreviewLine
 from daily_task_bot.services.routed_posting import plan_routed_posts, send_plans
@@ -112,6 +114,22 @@ def test_the_post_is_dsr_title_then_each_project_in_bold_with_one_bullet_per_sen
 def test_a_decimal_or_abbreviation_does_not_split_a_bullet():
     plan = _plan([line(101, 10, "1", "Cut load time from 2.5 s to 1.2 s, e.g. on login. Checked the logs.")])
     assert plan.posts[0].text.count("\n- ") == 2
+
+
+@pytest.mark.parametrize("typed, bullets", [
+    ("1. Fixed login\n2. Tested export", ["Fixed login", "Tested export"]),
+    ("1) Fixed login. 2) Tested export.", ["Fixed login.", "Tested export."]),
+    ("- Fixed login\n• Tested export\n* Wrote docs", ["Fixed login", "Tested export", "Wrote docs"]),
+    ("Met Dr. Rao. Closed No. 5 on the list.", ["Met Dr. Rao.", "Closed No. 5 on the list."]),
+    ("12 bugs fixed. 2.5 h saved.", ["12 bugs fixed.", "2.5 h saved."])])
+def test_lists_and_short_forms_keep_one_bullet_per_point(typed, bullets):
+    text = _plan([line(101, 10, "1", typed)]).posts[0].text
+    assert [row[2:] for row in text.splitlines() if row.startswith("- ")] == bullets
+
+
+def test_typed_text_cannot_mention_the_space():
+    text = _plan([line(101, 10, "1", "Told <users/all> the 5 < 6 check works")]).posts[0].text
+    assert "- Told ‹users/all› the 5 ‹ 6 check works" in text and "<" not in text
 
 
 def test_the_post_goes_out_as_one_plain_message_per_space():

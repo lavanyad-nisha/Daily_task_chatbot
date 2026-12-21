@@ -48,7 +48,15 @@ def _description(line: PreviewLine, summaries: dict[int, str]) -> str | None:
     return summaries.get(line.work_package_id, line.work_done).strip() or None
 
 
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
+# A new sentence, but not after a list number ("1. Fixed") or a short form ("Dr. Rao", "No. 5").
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])(?<!\b\d\.)(?<!\b\d\d\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)"
+                             r"(?<!\bNo\.)(?<!\bvs\.)\s+(?=[A-Z0-9])")
+_LIST_MARK = re.compile(r"^\s*(?:[-*•–]|\d{1,2}[.)])\s+")  # the person's own bullet or number, replaced by ours
+
+
+def _plain(text: str) -> str:
+    """One line of typed text. Chat reads <...> as a link or a mention, so <users/all> would notify the space."""
+    return " ".join(text.replace("<", "‹").replace(">", "›").split())
 
 
 def _bullets(line: PreviewLine, summaries: dict[int, str]) -> list[str]:
@@ -56,9 +64,9 @@ def _bullets(line: PreviewLine, summaries: dict[int, str]) -> list[str]:
     OpenProject) shows its title, so it is still mentioned."""
     description = _description(line, summaries)
     if not description:
-        return [_title(line)]
-    parts = [piece for row in description.splitlines() for piece in _SENTENCE_BREAK.split(row)]
-    return [" ".join(part.split()) for part in parts if part.strip()]
+        return [_plain(_title(line))]
+    parts = [_LIST_MARK.sub("", piece) for row in description.splitlines() for piece in _SENTENCE_BREAK.split(row)]
+    return [_plain(part) for part in parts if part.strip()]
 
 
 def plan_routed_posts(
@@ -86,7 +94,7 @@ def plan_routed_posts(
         for heading, group in projects.items():
             body.append("")
             if heading:
-                body.append(f"*{heading}*")
+                body.append(f"*{_plain(heading)}*")
             body.extend(f"- {bullet}" for line in group for bullet in _bullets(line, summaries))
         posts.append(PostPlan(
             space_id=space,
