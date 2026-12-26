@@ -1,7 +1,7 @@
 """Find OpenProject projects by exact name, and their sub-projects. Pure functions plus a short cache.
 
 Name matching ignores capital letters and extra spaces, but the words and punctuation must match.
-The list of projects is cached for one hour, so most commands do not call OpenProject at all.
+The list of projects is cached for ten seconds (long enough to serve one command, short enough that a project made a moment ago shows), so most commands do not call OpenProject at all.
 A command can ask for a fresh list with `refresh`, and a name that is not found in the cached list
 triggers one fresh read before it is reported as missing.
 """
@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable, Iterable
 
 from daily_task_bot.clients.openproject import ProjectRecord
 
-CACHE_SECONDS = 3600
+CACHE_SECONDS = 10
 
 
 def normalise(name: str) -> str:

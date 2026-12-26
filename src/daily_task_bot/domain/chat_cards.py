@@ -110,6 +110,7 @@ def _dates_widgets(task: "CardTask", in_place: bool = False) -> list[dict[str, A
 
 
 SHOWN_DATES_PARAM = "shown_dates"
+SINGLE_TASK_PARAM = "single_task"  # on the Save of the UPDATE [task] form: the reply must not list other tasks
 
 
 def encode_shown_dates(tasks: list["CardTask"]) -> str:
@@ -655,7 +656,8 @@ def build_task_form_card(
         "text": "Save", "type": "FILLED",
         "onClick": {"action": {"function": SUBMIT_FUNCTION,
                                "parameters": [{"key": "dsr_date", "value": dsr_date.isoformat()},
-                                              {"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])}]}},
+                                              {"key": SHOWN_DATES_PARAM, "value": encode_shown_dates([task])},
+                                              {"key": SINGLE_TASK_PARAM, "value": "1"}]}},
     }], right=True)
     return {"cardsV2": [{"cardId": f"task-form-{wp}", "card": {
         "header": {"title": f"Update task #{wp}",

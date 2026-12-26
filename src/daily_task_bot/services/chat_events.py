@@ -12,6 +12,7 @@ Security:
 import asyncio
 import json
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -77,6 +78,7 @@ from daily_task_bot.domain.chat_cards import (
     build_update_card,
     project_sections,
     SHOWN_DATES_PARAM,
+    SINGLE_TASK_PARAM,
     changed_picks,
     closed_form,
     decode_shown_dates,
@@ -1186,12 +1188,17 @@ async def _handle_space_rules(event: dict[str, Any], *, session: Session, settin
         if command.error:
             return _text(command.error)
         if command.name == "LIST_PROJECTS":
+            # A typed list reads OpenProject again, so a sub-project made a minute ago is on it. Previous and Next
+            # buttons reuse the list already read, so the pages stay the same list.
+            command = Command("LIST_PROJECTS", {**command.args, "refresh": True})
             body = await _project_list(command, session=session, op_client=op_client, space_id=space_id)
             return {**body, "privateMessageViewer": {"name": user}} if settings.private_project_lists else body
         return _text(await _run_space_admin(command, session=session, op_client=op_client,
                                             space_id=space_id, user=user))
-    if command.name in PRIVATE_ONLY_COMMANDS:
-        return _text(f"Please message me privately to use {command.name}.")
+    # The first word decides, not the parsed command: "update" or "status" typed without a task number does not
+    # parse as a command, and must still be told to go private.
+    if first_word in PRIVATE_ONLY_COMMANDS:
+        return _text(f"Please message me privately to use {first_word}.")
     return {}  # other messages in a space get no reply
 
 
@@ -1235,7 +1242,7 @@ async def _pick_project(command: Any, *, session: Session, op_client: Any, space
 
 
 async def _run_space_admin(command: Any, *, session: Session, op_client: Any, space_id: str, user: str) -> str:
-    """LINK, UNLINK, ROUTE and UNROUTE. The OpenProject project list is cached for an hour."""
+    """LINK, UNLINK, ROUTE and UNROUTE. The OpenProject project list is cached for ten seconds."""
     query, refresh = command.args.get("query", ""), command.args.get("refresh", False)
     if command.name == "UNLINK":
         return unlink_space(session, space_id=space_id)
@@ -1316,6 +1323,23 @@ async def _list_items(word: str, *, session: Session, op_client: Any, space_id: 
 
 
 NO_DUE_DATE = "has no due date"
+
+# Forms already saved, by the Chat message that held the form, with the reply that replaced it. Chat lets a person
+# click Save again while the first click is still being processed (it can take several seconds: the time entry, the
+# status, the comment and the dates all go to OpenProject). Those later clicks arrive after the task was updated,
+# so they would be checked against the new state and answered with new, irrelevant messages ("Nothing was
+# recorded", "has no due date"). They get the same closing reply instead, which replaces the card again and adds
+# no message. The bot runs as one process, so a dictionary in memory is enough.
+_SAVED_FORMS: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_MAX_SAVED_FORMS = 500
+
+
+def _remember_saved_form(message_name: str | None, reply: dict[str, Any]) -> dict[str, Any]:
+    if message_name:
+        _SAVED_FORMS[message_name] = reply
+        while len(_SAVED_FORMS) > _MAX_SAVED_FORMS:
+            _SAVED_FORMS.popitem(last=False)
+    return reply
 
 
 async def _validate_tasks(op_client: Any, employee: Employee, work_package_ids: list[int], today: date,
@@ -1551,6 +1575,9 @@ async def handle_chat_event(
         if common.get("invokedFunction") != SUBMIT_FUNCTION:
             return _text("That action is not available.")
         params = common.get("parameters") or {}
+        message_name = (event.get("message") or {}).get("name")
+        if message_name and message_name in _SAVED_FORMS:  # a second click on a form that was already saved
+            return _SAVED_FORMS[message_name]
         if params.get("dsr_date") != today.isoformat():
             return _text("This form is for a different day. Type DSR to open today's form.")
         parsed = parse_dsr_form(common.get("formInputs") or {}, frozenset(settings.dsr_status_choices))
@@ -1562,7 +1589,7 @@ async def handle_chat_event(
             # A form with no hours may still carry a changed due date.
             due_lines = await apply_date_changes(op_client, settings, employee, parsed.picked_dates)
             if due_lines:
-                return closed_form("\n".join(due_lines))
+                return _remember_saved_form(message_name, closed_form("\n".join(due_lines)))
             return _text("The form is empty, so nothing was saved. Please fill it in: enter the hours and "
                          "work done for each task you worked on, then submit it. "
                          "Type DSR to open the form again.")
@@ -1599,13 +1626,17 @@ async def handle_chat_event(
                     reply += f"\n{line}"
         for line in await apply_date_changes(op_client, settings, employee, parsed.picked_dates):
             reply += f"\n{line}"
-        blank = await blank_tasks_for(session, op_client, settings, employee, today)
+        # A single task updated by UPDATE [task] does not list the others: they are filled in later.
+        single = bool(params.get(SINGLE_TASK_PARAM))
+        blank = [] if single else await blank_tasks_for(session, op_client, settings, employee, today)
         if blank:
             listed = ", ".join(f"#{t.work_package_id} {t.subject}" for t in blank[:MAX_BLANK_LISTED])
             if len(blank) > MAX_BLANK_LISTED:
                 listed += f" and {len(blank) - MAX_BLANK_LISTED} more"
             reply += f"\nNot filled in yet: {listed}. Type DSR to fill them in."
         # The form is done with: replace it, so it cannot be submitted again. Errors above keep it open.
-        return closed_form(reply)
+        done = closed_form(reply)
+        # A form where nothing could be saved is replaced too, but not remembered: the person may fix it and retry.
+        return _remember_saved_form(message_name, done) if saved or not problems else done
 
     return _text("Sorry, I did not understand that.")
