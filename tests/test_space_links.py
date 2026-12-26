@@ -188,6 +188,14 @@ def test_private_commands_are_refused_in_a_space(session, text):
 
 
 @pytestmark_db
+@pytest.mark.parametrize("text", ["update", "status", "reassign", "due", "UPDATE 2219", "status 2219",
+                                  "reassign 2219", "newtask", "Update"])
+def test_a_private_command_typed_alone_or_half_finished_is_still_refused_in_a_space(session, text):
+    reply = _run(session, _space_event(text, user=MEMBER))
+    assert reply["text"] == f"Please message me privately to use {text.split()[0].upper()}."
+
+
+@pytestmark_db
 def test_ordinary_text_in_a_space_gets_no_reply(session):
     assert _run(session, _space_event("good morning all", user=MEMBER)) == {}
 

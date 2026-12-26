@@ -101,7 +101,7 @@ def test_ancestors_are_listed_nearest_first():
 
 # ---- the one-hour cache (pure, with a fake clock) ------------------------------------------
 
-def test_project_list_is_served_from_cache_for_an_hour():
+def test_project_list_is_served_from_cache_for_ten_seconds():
     clock = [0.0]
     catalog = ProjectCatalog(clock=lambda: clock[0])
     reads = []
@@ -113,7 +113,7 @@ def test_project_list_is_served_from_cache_for_an_hour():
     asyncio.run(catalog.projects(fetch))
     asyncio.run(catalog.projects(fetch))
     assert len(reads) == 1
-    clock[0] = 3601
+    clock[0] = 11
     asyncio.run(catalog.projects(fetch))
     assert len(reads) == 2
     asyncio.run(catalog.projects(fetch, refresh=True))
@@ -404,6 +404,20 @@ def test_route_finds_a_sub_project_made_after_the_list_was_cached(session):
     _run(session, _event("LINK Duroflex"), op)
     op.projects.append(ProjectRecord(70, "Duroflex - UAT", 45))  # created in OpenProject a minute ago
     assert _run(session, _event("ROUTE Duroflex - UAT"), op) == "Routed Duroflex - UAT to this space."
+
+
+@pytestmark_db
+def test_the_route_list_shows_a_sub_project_made_after_the_list_was_cached(session):
+    op = FakeOpenProject()
+    asyncio.run(chat_events.handle_chat_event(_event("LINK Duroflex"), session=session, op_client=op,
+                                              settings=_settings(), now=None))
+    first = asyncio.run(chat_events.handle_chat_event(_event("ROUTE"), session=session, op_client=op,
+                                                      settings=_settings(), now=None))["text"]
+    assert "Duroflex - UAT" not in first
+    op.projects.append(ProjectRecord(70, "Duroflex - UAT", 45))  # created in OpenProject a minute ago
+    again = asyncio.run(chat_events.handle_chat_event(_event("ROUTE"), session=session, op_client=op,
+                                                      settings=_settings(), now=None))["text"]
+    assert "Duroflex - UAT" in again
 
 
 # ---- numbered lists for LINK and ROUTE ----------------------------------------------------------

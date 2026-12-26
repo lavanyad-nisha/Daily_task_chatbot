@@ -22,6 +22,7 @@ from daily_task_bot.db.engine import assert_test_database, make_engine
 from daily_task_bot.db.models import DsrEntry, Employee
 from daily_task_bot.domain.chat_cards import (
     NO_CHANGE,
+    SINGLE_TASK_PARAM,
     SUBMIT_FUNCTION,
     CardTask,
     StatusChoice,
@@ -235,6 +236,45 @@ def test_submit_lists_the_tasks_left_blank(session):
 
 
 @pytestmark_db
+def test_saving_one_task_from_its_own_form_does_not_list_the_other_tasks(session):
+    event = _save(2232, "2", "export fixed")
+    event["common"]["parameters"][SINGLE_TASK_PARAM] = "1"  # what the Save of UPDATE [task] sends
+    reply = _run(session, event)
+    assert "1 task(s) recorded" in reply["text"] and "Not filled in yet" not in reply["text"]
+
+
+@pytestmark_db
+def test_a_second_click_on_a_saved_form_gets_the_same_reply_and_no_new_message(session):
+    first = _save(2232, "2", "export fixed")
+    first["message"] = {"name": "spaces/DM/messages/form-1"}
+    stale = _save(2232, "2", "")  # a later click can carry other box values: it must not be checked again
+    stale["message"] = {"name": "spaces/DM/messages/form-1"}
+    reply = _run(session, first)
+    assert "1 task(s) recorded" in reply["text"]
+    again = _run(session, stale)
+    assert again == reply and again["actionResponse"] == {"type": "UPDATE_MESSAGE"}
+    assert len(session.scalars(select(DsrEntry)).all()) == 1
+
+
+@pytestmark_db
+def test_a_form_that_could_not_be_saved_is_not_remembered(session):
+    bad = _save(2232, "2", "")  # hours without a work description
+    bad["message"] = {"name": "spaces/DM/messages/form-2"}
+    assert "work description" in _run(session, bad)["text"]
+    good = _save(2232, "2", "export fixed")
+    good["message"] = {"name": "spaces/DM/messages/form-2"}
+    assert "1 task(s) recorded" in _run(session, good)["text"]
+
+
+@pytestmark_db
+def test_the_update_task_form_marks_its_save_as_a_single_task():
+    card = build_task_form_card(employee_name="Asha", dsr_date=TODAY, task=CardTask(2232, "Export fix", "In progress"),
+                                status_choices=[StatusChoice(7, "In progress")])
+    save = flat_widgets(card)[-1]["buttonList"]["buttons"][0]["onClick"]["action"]
+    assert {"key": SINGLE_TASK_PARAM, "value": "1"} in save["parameters"]
+
+
+@pytestmark_db
 def test_submit_with_every_task_filled_lists_none(session):
     _run(session, _save(2232, "2", "export fixed"))
     reply = _run(session, _save(2481, "1", "login checked"))
@@ -348,3 +388,4 @@ def test_a_saved_form_is_closed_and_a_form_with_errors_stays_open(session):
     assert again["actionResponse"]["type"] == "UPDATE_MESSAGE"
     bad = _run(session, _save(2232, "25", "too many"))  # needs fixing: the form stays for the person
     assert "actionResponse" not in bad and "must be above 0" in bad["text"]
+

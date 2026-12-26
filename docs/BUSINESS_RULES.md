@@ -135,7 +135,11 @@ worked. A value that is not a time is refused with an example. Code: `domain/dur
    `UPDATE [task]` with only the task opens a form for that one task (hours, work done, remaining work,
    status), pre-filled with today's saved values. Save goes through the same path as the DSR form.
    `UPDATE` and `STATUS` accept the OpenProject ID (for example 2232) or the task's number in TASKS; an ID on
-   the list wins. After a submit, the reply names the listed tasks that still have nothing saved for today.
+   the list wins. After a submit of the long form, the reply names the listed tasks that still have nothing
+   saved for today. The Save of the one-task `UPDATE [task]` form does not: it answers only for that task, and the
+   others are filled in later in the DSR or with `UPDATE [task]`. A form that was saved ignores any further click
+   on it (Chat allows clicks while the first is still running): it gets the same closing reply and no new message,
+   so a repeated click cannot show "Nothing was recorded" for a task that was just updated.
 6. Confirmed entries are queued for OpenProject time-entry sync, only for DSRs on or after the
    go-live date. Sync re-checks open and assigned status before each write.
 
@@ -441,9 +445,9 @@ Needs the TL's approval: it widens the write rule from status and progress field
 - The list is sent as a private reply, seen only by the admin who asked, because the `LINK` list names every client (`DTB_PRIVATE_PROJECT_LISTS`, default true). Only bot admins get a list.
 - A space belongs to one client. A client may have several spaces.
 - `ROUTE <name>` sends one sub-project under the space's client to that space. One sub-project goes to one space.
-- Project lookups are cached for one hour. `LINK <name> refresh` reads OpenProject again. A name that is not in the cached list is read once more before it is reported as missing.
+- Project lookups are cached for ten seconds, so a sub-project made a moment ago is found. A typed `LINK` or `ROUTE` list, and `LINK <name> refresh`, read OpenProject again, so a sub-project made a minute ago is on the list. Previous and Next reuse the list already read. A name that is not in the cached list is read once more before it is reported as missing.
 - An update goes to: its sub-project's route; else the client's only space; else the older role-based routes; else it is held for review. A client with several spaces is never guessed.
-- TASKS, DSR, PREVIEW, UPDATE and STATUS are refused in spaces. A chat counts as private only when Chat says it is a
+- TASKS, DSR, PREVIEW, UPDATE, STATUS, REASSIGN, DUE and NEWTASK are refused in spaces with "Please message me privately to use X", even when typed with no task number (`update`, `status`). A chat counts as private only when Chat says it is a
   direct message (`spaceType` DIRECT_MESSAGE, `type` DM or `singleUserBotDm`); if the type is missing it is treated as a space.
 
 ## Free-text task updates (tests in `tests/test_free_text.py`)
